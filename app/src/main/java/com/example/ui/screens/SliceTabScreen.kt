@@ -42,7 +42,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +64,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BUILD_PLATE_MM
-import com.example.model.BedOriginMode
+import com.example.model.MaterialPreset
+import com.example.model.NozzleSize
+import com.example.model.MAX_BED_TEMP_C
+import com.example.model.MAX_NOZZLE_TEMP_C
+import com.example.ui.viewport.ToolpathPreview3D
+import com.example.ui.viewport.toolpathColor
 import com.example.model.LayerPreviewData
 import com.example.model.SegmentKind
 import com.example.model.StudioTab
@@ -99,7 +113,7 @@ fun SliceTabScreen(
         // Header
         Column {
             Text(
-                text = "COREXY PLANAR SLICER",
+                text = "ADVENTURER 5M SLICER",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -107,11 +121,12 @@ fun SliceTabScreen(
                 text = if (!state.builtMesh.bounds.isEmpty) {
                     String.format(
                         Locale.US,
-                        "%.0f × %.0f × %.0f mm • %.1f cm³ • 0.4mm / 1.75mm",
+                        "%.0f × %.0f × %.0f mm • %.1f cm³ • %s mm nozzle • 1.75 mm",
                         state.builtMesh.bounds.sizeX,
                         state.builtMesh.bounds.sizeY,
                         state.builtMesh.bounds.sizeZ,
-                        state.builtMesh.solidVolumeCm3
+                        state.builtMesh.solidVolumeCm3,
+                        settings.nozzle.label
                     )
                 } else {
                     "No solid geometry on build plate"
@@ -146,7 +161,7 @@ fun SliceTabScreen(
                         text = when {
                             result == null -> "READY TO SLICE"
                             state.sliceOutdated -> "MODEL/SETTINGS CHANGED — RE-SLICE"
-                            else -> "G-CODE READY (${result.bedOriginMode.label.uppercase(Locale.US)})"
+                            else -> "G-CODE READY • ${result.settingsSummary.uppercase(Locale.US)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
@@ -198,6 +213,7 @@ fun SliceTabScreen(
         if (result != null && result.layerPreviews.isNotEmpty()) {
             val safeIdx = state.selectedPreviewLayerIndex.coerceIn(0, result.layerPreviews.lastIndex)
             val activeLayer = result.layerPreviews[safeIdx]
+            var show3d by rememberSaveable { mutableStateOf(true) }
 
             SectionCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -226,23 +242,54 @@ fun SliceTabScreen(
                             )
                         }
 
-                        // Compact Legend
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LegendDot("Wall", HotendOrange)
-                            LegendDot("Infill", TechCyan)
-                            if (settings.supportsEnabled) LegendDot("Supp", EmeraldReady)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(true to "3D", false to "2D").forEach { (is3d, lbl) ->
+                                FilterChip(
+                                    selected = show3d == is3d,
+                                    onClick = { show3d = is3d },
+                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = HotendOrangeContainer,
+                                        selectedLabelColor = HotendOrange
+                                    ),
+                                    modifier = Modifier.testTag("preview_mode_${lbl.lowercase()}")
+                                )
+                            }
                         }
                     }
 
-                    LayerToolpathCanvas(
-                        layer = activeLayer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1.18f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, ForgeOutline, RoundedCornerShape(12.dp))
-                            .testTag("layer_preview_canvas")
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LegendDot("Wall", toolpathColor(SegmentKind.OUTER_WALL))
+                        LegendDot("Inner", toolpathColor(SegmentKind.INNER_WALL))
+                        LegendDot("Infill", toolpathColor(SegmentKind.INFILL))
+                        LegendDot("Solid", toolpathColor(SegmentKind.SOLID_INFILL))
+                        if (settings.supportsEnabled) LegendDot("Supp", toolpathColor(SegmentKind.SUPPORT))
+                    }
+
+                    val previewModifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.18f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, ForgeOutline, RoundedCornerShape(12.dp))
+                    if (show3d) {
+                        ToolpathPreview3D(
+                            layers = result.layerPreviews,
+                            upToIndex = safeIdx,
+                            modifier = previewModifier.testTag("layer_preview_3d")
+                        )
+                    } else {
+                        LayerToolpathCanvas(
+                            layer = activeLayer,
+                            modifier = previewModifier.testTag("layer_preview_canvas")
+                        )
+                    }
+                    if (activeLayer.layerIndex + 1 in result.pauseLayers) {
+                        Text(
+                            text = "M25 pause before this layer (colour swap)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberWarn
+                        )
+                    }
 
                     if (result.layerPreviews.size > 1) {
                         Slider(
@@ -267,70 +314,59 @@ fun SliceTabScreen(
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "CoreXY Bed & Quality",
+                    text = "Nozzle & Quality",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                // Bed Origin Toggle: Corner (0..220) vs Center (-110..110)
+                // 3S quick-swap nozzle size
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Bed Origin",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BedOriginMode.entries.forEach { origin ->
-                            FilterChip(
-                                selected = settings.bedOriginMode == origin,
-                                onClick = { viewModel.updateSliceSettings { it.copy(bedOriginMode = origin) } },
-                                label = { Text(origin.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = HotendOrangeContainer,
-                                    selectedLabelColor = HotendOrange
-                                ),
-                                modifier = Modifier.testTag("bed_origin_${origin.name.lowercase()}")
-                            )
-                        }
+                    NozzleSize.entries.forEach { n ->
+                        FilterChip(
+                            selected = settings.nozzle == n,
+                            onClick = { viewModel.selectNozzle(n) },
+                            label = { Text("Ø${n.label}", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = HotendOrangeContainer,
+                                selectedLabelColor = HotendOrange
+                            ),
+                            modifier = Modifier.testTag("nozzle_${n.name.lowercase()}")
+                        )
                     }
                 }
 
-                // Layer Height (0.12 - 0.28mm)
+                // Layer height: 25–75 % of the nozzle diameter, 0.02 mm steps
+                val lhMin = settings.nozzle.minLayerMm
+                val lhMax = settings.nozzle.maxLayerMm
                 ParameterSliderRow(
                     label = "Layer Height",
-                    value = settings.layerHeightMm,
-                    valueRange = 0.12f..0.28f,
-                    steps = 3,
+                    value = settings.layerHeightMm.coerceIn(lhMin, lhMax),
+                    valueRange = lhMin..lhMax,
                     valueLabel = String.format(Locale.US, "%.2f mm", settings.layerHeightMm),
                     onValueChange = { v ->
-                        val snapped = ((v * 25f).roundToInt() / 25f).coerceIn(0.12f, 0.28f)
+                        val snapped = ((v * 50f).roundToInt() / 50f).coerceIn(lhMin, lhMax)
                         viewModel.updateSliceSettings { it.copy(layerHeightMm = snapped) }
                     },
                     testTagName = "slider_layer_height"
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0.12f to "0.12 Fine", 0.20f to "0.20 Std", 0.28f to "0.28 Draft").forEach { (lh, lbl) ->
-                        val selected = kotlin.math.abs(settings.layerHeightMm - lh) < 0.015f
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.updateSliceSettings { it.copy(layerHeightMm = lh) } },
-                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = HotendOrangeContainer,
-                                selectedLabelColor = HotendOrange
-                            )
-                        )
-                    }
-                }
+                ParameterSliderRow(
+                    label = "Walls",
+                    value = settings.wallCount.toFloat(),
+                    valueRange = 1f..4f,
+                    steps = 2,
+                    valueLabel = "${settings.wallCount}",
+                    onValueChange = { v -> viewModel.updateSliceSettings { it.copy(wallCount = v.roundToInt()) } },
+                    testTagName = "slider_walls"
+                )
 
                 // Infill %
                 ParameterSliderRow(
-                    label = "Rectilinear Infill",
+                    label = "Infill (±45° lines, solid top/bottom)",
                     value = settings.infillPercent.toFloat(),
                     valueRange = 0f..100f,
                     steps = 19,
@@ -359,7 +395,7 @@ fun SliceTabScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Auto-support overhangs exceeding 50°",
+                            text = "From the build plate under overhangs steeper than 45°",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -400,22 +436,16 @@ fun SliceTabScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        Triple("PLA", 210, 60),
-                        Triple("PETG", 240, 80),
-                        Triple("ABS", 260, 100)
-                    ).forEach { (mat, noz, bed) ->
-                        val active = settings.nozzleTempC == noz && settings.bedTempC == bed
+                    MaterialPreset.entries.forEach { m ->
                         FilterChip(
-                            selected = active,
-                            onClick = {
-                                viewModel.updateSliceSettings { it.copy(nozzleTempC = noz, bedTempC = bed) }
-                            },
-                            label = { Text("$mat $noz°/$bed°", style = MaterialTheme.typography.labelSmall) },
+                            selected = settings.material == m,
+                            onClick = { viewModel.selectMaterial(m) },
+                            label = { Text(m.label, style = MaterialTheme.typography.labelSmall) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = HotendOrangeContainer,
                                 selectedLabelColor = HotendOrange
-                            )
+                            ),
+                            modifier = Modifier.testTag("material_${m.name.lowercase()}")
                         )
                     }
                 }
@@ -423,7 +453,7 @@ fun SliceTabScreen(
                 ParameterSliderRow(
                     label = "Nozzle Temperature",
                     value = settings.nozzleTempC.toFloat(),
-                    valueRange = 200f..280f,
+                    valueRange = 180f..MAX_NOZZLE_TEMP_C.toFloat(),
                     valueLabel = "${settings.nozzleTempC} °C",
                     accentColor = HotendOrange,
                     onValueChange = { v ->
@@ -435,13 +465,74 @@ fun SliceTabScreen(
                 ParameterSliderRow(
                     label = "Build Plate (Bed) Temp",
                     value = settings.bedTempC.toFloat(),
-                    valueRange = 40f..110f,
+                    valueRange = 0f..MAX_BED_TEMP_C.toFloat(),
                     valueLabel = "${settings.bedTempC} °C",
                     accentColor = TechCyan,
                     onValueChange = { v ->
                         viewModel.updateSliceSettings { it.copy(bedTempC = v.roundToInt()) }
                     },
                     testTagName = "slider_bed_temp"
+                )
+            }
+        }
+
+        // Retraction & colour-change pauses
+        SectionCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Retraction & Pauses",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                ParameterSliderRow(
+                    label = "Retraction Length (direct drive)",
+                    value = settings.retractLengthMm,
+                    valueRange = 0f..2f,
+                    steps = 19,
+                    valueLabel = String.format(Locale.US, "%.1f mm", settings.retractLengthMm),
+                    onValueChange = { v ->
+                        viewModel.updateSliceSettings { it.copy(retractLengthMm = (v * 10f).roundToInt() / 10f) }
+                    },
+                    testTagName = "slider_retract_length"
+                )
+                ParameterSliderRow(
+                    label = "Retraction Speed",
+                    value = settings.retractSpeedMmS,
+                    valueRange = 20f..60f,
+                    steps = 7,
+                    valueLabel = String.format(Locale.US, "%.0f mm/s", settings.retractSpeedMmS),
+                    onValueChange = { v ->
+                        viewModel.updateSliceSettings { it.copy(retractSpeedMmS = (v / 5f).roundToInt() * 5f) }
+                    },
+                    testTagName = "slider_retract_speed"
+                )
+                var pauseText by remember(settings.pauseAtLayers) {
+                    mutableStateOf(settings.pauseAtLayers.joinToString(", "))
+                }
+                OutlinedTextField(
+                    value = pauseText,
+                    onValueChange = { v ->
+                        pauseText = v.filter { it.isDigit() || it == ',' || it == ' ' }
+                        viewModel.setPauseLayers(pauseText)
+                    },
+                    label = { Text("Pause at layers (M25 colour swap)") },
+                    placeholder = { Text("e.g. 12, 40") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = HotendOrange,
+                        unfocusedBorderColor = ForgeOutline,
+                        focusedLabelColor = HotendOrange
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pause_layers_input")
+                )
+                Text(
+                    text = "The printer pauses before each listed layer; swap filament and resume from the printer or the Printer tab.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -467,7 +558,7 @@ fun SliceTabScreen(
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Text("Slicing Planar Toolpaths...", style = MaterialTheme.typography.titleSmall)
+                Text("Slicing...", style = MaterialTheme.typography.titleSmall)
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Code,
@@ -575,31 +666,24 @@ private fun LayerToolpathCanvas(
             mm += 20f
         }
 
-        // Draw sliced rectilinear infill & support first, then outer walls on top
+        // Infill & supports first, then walls on top.
         for (seg in layer.segments) {
-            if (seg.kind == SegmentKind.OUTER_WALL) continue
-            val color = when (seg.kind) {
-                SegmentKind.INFILL -> TechCyan.copy(alpha = 0.85f)
-                SegmentKind.INNER_WALL -> AmberWarn.copy(alpha = 0.85f)
-                SegmentKind.SUPPORT -> EmeraldReady.copy(alpha = 0.75f)
-                SegmentKind.OUTER_WALL -> HotendOrange
-            }
+            if (seg.kind == SegmentKind.OUTER_WALL || seg.kind == SegmentKind.INNER_WALL) continue
             drawLine(
-                color = color,
+                color = toolpathColor(seg.kind).copy(alpha = 0.85f),
                 start = toScreen(seg.x0, seg.y0),
                 end = toScreen(seg.x1, seg.y1),
                 strokeWidth = 2.0f,
                 cap = StrokeCap.Round
             )
         }
-
         for (seg in layer.segments) {
-            if (seg.kind != SegmentKind.OUTER_WALL) continue
+            if (seg.kind != SegmentKind.OUTER_WALL && seg.kind != SegmentKind.INNER_WALL) continue
             drawLine(
-                color = HotendOrange,
+                color = toolpathColor(seg.kind),
                 start = toScreen(seg.x0, seg.y0),
                 end = toScreen(seg.x1, seg.y1),
-                strokeWidth = 3.0f,
+                strokeWidth = if (seg.kind == SegmentKind.OUTER_WALL) 3.0f else 2.2f,
                 cap = StrokeCap.Round
             )
         }

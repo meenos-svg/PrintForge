@@ -35,10 +35,44 @@ enum class BooleanMode(val label: String) {
     HOLE("Hole")
 }
 
-enum class BedOriginMode(val label: String) {
-    CORNER("Corner (0..220)"),
-    CENTER("Center (-110..110)")
+/** Flashforge Adventurer 5M "3S" quick-swap hotend nozzle sizes. */
+enum class NozzleSize(val diameterMm: Float, val label: String) {
+    N025(0.25f, "0.25"),
+    N040(0.40f, "0.4"),
+    N060(0.60f, "0.6"),
+    N080(0.80f, "0.8");
+
+    /** Extrusion line width used for walls, infill and supports. */
+    val lineWidthMm: Float get() = diameterMm * 1.125f
+    val minLayerMm: Float get() = diameterMm * 0.25f
+    val maxLayerMm: Float get() = diameterMm * 0.75f
+    val defaultLayerMm: Float get() = diameterMm * 0.5f
 }
+
+/**
+ * Filament presets. Speeds are mm/s for a 0.4 mm nozzle; the slicer also caps every move by
+ * [maxFlowMm3s] so larger nozzles slow down automatically.
+ */
+enum class MaterialPreset(
+    val label: String,
+    val nozzleTempC: Int,
+    val bedTempC: Int,
+    val fanPercent: Int,
+    val densityGcm3: Double,
+    val maxFlowMm3s: Float,
+    val outerWallSpeed: Float,
+    val innerWallSpeed: Float,
+    val infillSpeed: Float,
+    val firstLayerSpeed: Float
+) {
+    PLA("PLA", 210, 60, 100, 1.24, 18f, 60f, 120f, 150f, 30f),
+    PETG("PETG", 240, 75, 40, 1.27, 12f, 50f, 80f, 100f, 25f),
+    TPU("TPU", 225, 45, 70, 1.21, 3.6f, 20f, 25f, 25f, 15f),
+    ABS("ABS", 255, 100, 0, 1.04, 15f, 50f, 90f, 120f, 25f)
+}
+
+const val MAX_NOZZLE_TEMP_C = 280
+const val MAX_BED_TEMP_C = 100
 
 sealed interface PartGeometry {
     data class LBracket(
@@ -161,12 +195,18 @@ data class BuiltSceneMesh(
 )
 
 data class SliceSettings(
+    val nozzle: NozzleSize = NozzleSize.N040,
+    val material: MaterialPreset = MaterialPreset.PLA,
     val layerHeightMm: Float = 0.20f,
-    val infillPercent: Int = 20,
-    val nozzleTempC: Int = 215,
-    val bedTempC: Int = 60,
+    val infillPercent: Int = 15,
+    val wallCount: Int = 2,
+    val nozzleTempC: Int = MaterialPreset.PLA.nozzleTempC,
+    val bedTempC: Int = MaterialPreset.PLA.bedTempC,
     val supportsEnabled: Boolean = false,
-    val bedOriginMode: BedOriginMode = BedOriginMode.CORNER
+    val retractLengthMm: Float = 0.8f,
+    val retractSpeedMmS: Float = 35f,
+    /** 1-based layer numbers; an M25 pause is inserted before each one for a colour swap. */
+    val pauseAtLayers: List<Int> = emptyList()
 )
 
 data class ToolpathSegment2D(
@@ -181,6 +221,7 @@ enum class SegmentKind {
     OUTER_WALL,
     INNER_WALL,
     INFILL,
+    SOLID_INFILL,
     SUPPORT
 }
 
@@ -200,15 +241,18 @@ data class SliceResult(
     val filamentLengthMeters: Double,
     val layerCount: Int,
     val totalLines: Int,
-    val bedOriginMode: BedOriginMode = BedOriginMode.CORNER,
+    val settingsSummary: String = "",
+    val pauseLayers: List<Int> = emptyList(),
     val generatedAtMs: Long = System.currentTimeMillis()
 )
 
+/** Flashforge Adventurer 5M LAN-mode credentials (HTTP API on port 8898). */
 data class PrinterConfig(
     val ip: String = "192.168.1.100",
-    val port: Int = 8899,
     val serialNumber: String = "",
-    val checkCode: String = ""
+    val checkCode: String = "",
+    val levelBeforePrint: Boolean = true,
+    val cameraEnabled: Boolean = false
 )
 
 enum class PrinterRunState(val label: String) {
@@ -238,6 +282,12 @@ data class PrinterTelemetry(
     val bedTargetC: Float = 0.0f,
     val ledEnabled: Boolean = false,
     val progressPercent: Int = 0,
+    val printLayer: Int = 0,
+    val totalLayers: Int = 0,
+    val printFileName: String = "",
+    val printerStatus: String = "",
+    val cameraStreamUrl: String = "",
+    val lastUploadedFile: String? = null,
     val uploadProgress: Float? = null,
     val statusNote: String = "Enter printer LAN IP and tap Connect.",
     val logs: List<ConsoleEntry> = emptyList()
