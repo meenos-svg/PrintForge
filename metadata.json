@@ -1,0 +1,6 @@
+{
+  "name": "PrintForge",
+  "description": "Mobile-first 3D printer CAD design, parametric part generation, slicing, and Wi-Fi LAN printer control studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

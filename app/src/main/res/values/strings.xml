@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">PrintForge</string>
+    <string name="tab_design">Design</string>
+    <string name="tab_slice">Slice</string>
+    <string name="tab_printer">Printer</string>
+    <string name="export_stl">Export STL</string>
+    <string name="generate_gcode">Generate G-Code</string>
+    <string name="send_and_print">Send &amp; Print G-Code</string>
+    <string name="ai_firebase_logic_label">Powered by Gemini via Firebase AI Logic (gen-lang-client-0548639155)</string>
+    <string name="cd_reset_camera">Reset 3D camera view</string>
+    <string name="cd_toggle_drawer">Toggle design tools drawer</string>
+    <string name="cd_delete_part">Delete selected part</string>
+    <string name="cd_duplicate_part">Duplicate selected part</string>
+    <string name="cd_home_printer">Home all printer axes</string>
+    <string name="cd_toggle_led">Toggle chamber LED light</string>
+    <string name="cd_pause_print">Pause or resume print</string>
+    <string name="cd_stop_print">Emergency stop print</string>
+</resources>
