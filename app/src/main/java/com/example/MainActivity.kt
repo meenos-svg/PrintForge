@@ -53,6 +53,7 @@ import com.example.ui.theme.ForgeSurface
 import com.example.ui.theme.HotendOrange
 import com.example.ui.theme.HotendOrangeContainer
 import com.example.ui.theme.PrintForgeTheme
+import com.example.viewmodel.ExportKind
 import com.example.viewmodel.StudioViewModel
 
 class MainActivity : ComponentActivity() {
@@ -79,53 +80,22 @@ fun PrintForgeStudioApp(
     viewModel: StudioViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     BackHandler(enabled = state.activeTab != StudioTab.DESIGN) {
         viewModel.selectTab(StudioTab.DESIGN)
     }
 
-    // Pending byte payload for SAF CreateDocument exports (zero storage permissions required)
-    var pendingStlPayload by remember { mutableStateOf<com.example.services.StlExportPayload?>(null) }
-    var pendingGcodeBytes by remember { mutableStateOf<ByteArray?>(null) }
-
+    // Storage Access Framework exports (no storage permission needed). The bytes are produced
+    // and written by the ViewModel when the picker returns, so a rotation while the picker is
+    // open doesn't lose the export and large files aren't written on the main thread.
     val stlExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        val payload = pendingStlPayload
-        pendingStlPayload = null
-        if (uri != null && payload != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(payload.bytes)
-                }
-            }.onSuccess {
-                val status = if (payload.manifoldReport.isWatertight) "Watertight" else "CSG Mesh"
-                viewModel.showBanner("Exported ${payload.filename} (${payload.bytes.size / 1024} KB • $status)")
-            }.onFailure { err ->
-                viewModel.showBanner("STL export failed: ${err.localizedMessage ?: "write error"}")
-            }
-        }
-    }
+        contract = ActivityResultContracts.CreateDocument("model/stl")
+    ) { uri -> if (uri != null) viewModel.writeExport(uri, ExportKind.STL) }
 
     val gcodeExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        val data = pendingGcodeBytes
-        pendingGcodeBytes = null
-        if (uri != null && data != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(data)
-                }
-            }.onSuccess {
-                viewModel.showBanner("Saved G-Code (${data.size / 1024} KB)")
-            }.onFailure { err ->
-                viewModel.showBanner("G-Code save failed: ${err.localizedMessage ?: "write error"}")
-            }
-        }
-    }
+        contract = ActivityResultContracts.CreateDocument("text/x-gcode")
+    ) { uri -> if (uri != null) viewModel.writeExport(uri, ExportKind.GCODE) }
 
     LaunchedEffect(state.statusBanner) {
         val message = state.statusBanner
@@ -190,12 +160,11 @@ fun PrintForgeStudioApp(
                     state = state,
                     viewModel = viewModel,
                     onExportStlClick = {
-                        val payload = viewModel.buildValidatedStlPayload()
-                        if (payload == null) {
+                        val name = viewModel.stlFileName()
+                        if (name == null) {
                             viewModel.showBanner("Add at least one solid part before exporting STL.")
                         } else {
-                            pendingStlPayload = payload
-                            stlExportLauncher.launch(payload.filename)
+                            stlExportLauncher.launch(name)
                         }
                     }
                 )
@@ -203,11 +172,7 @@ fun PrintForgeStudioApp(
                     state = state,
                     viewModel = viewModel,
                     onSaveGcodeClick = {
-                        val slice = state.sliceResult
-                        if (slice != null) {
-                            pendingGcodeBytes = slice.gcode.toByteArray(Charsets.UTF_8)
-                            gcodeExportLauncher.launch(slice.jobName)
-                        }
+                        state.sliceResult?.let { gcodeExportLauncher.launch(it.jobName) }
                     }
                 )
                 StudioTab.PRINTER -> PrinterTabScreen(

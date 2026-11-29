@@ -6,6 +6,7 @@ import com.example.model.BooleanMode
 import com.example.model.PartGeometry
 import com.example.model.ScenePart
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
@@ -122,6 +123,15 @@ class FirebaseAiPartRepository : AiPartRepository {
     }
 
     override suspend fun generatePartFromPrompt(prompt: String): AiPartResult {
+        // Builds made outside AI Studio (e.g. the GitHub Actions APK) have no Firebase config.
+        try {
+            FirebaseApp.getInstance()
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException(
+                "The AI part generator needs this app's Firebase setup, which is only included in builds made in AI Studio. " +
+                    "Parametric parts and primitives work without it."
+            )
+        }
         return withTimeout(60_000L) {
             try {
                 val response = model.generateContent(prompt)

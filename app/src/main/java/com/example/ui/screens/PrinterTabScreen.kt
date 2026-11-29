@@ -42,7 +42,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +63,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.PrinterRunState
+import com.example.network.FlashForgeHttpClient
+import com.example.ui.components.MjpegCameraView
 import com.example.ui.components.SectionCard
 import com.example.ui.components.ThermalArcGauge
 import com.example.ui.components.formatDuration
@@ -85,6 +96,21 @@ fun PrinterTabScreen(
     val tel = state.telemetry
     val slice = state.sliceResult
 
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("Cancel the print?") },
+            text = { Text("The current job on the printer will stop and can't be resumed.") },
+            confirmButton = {
+                TextButton(onClick = { confirmCancel = false; viewModel.stopPrintJob() }) {
+                    Text("Cancel print", color = RubyHole)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep printing") } }
+        )
+    }
+
     val statusColor = when (tel.runState) {
         PrinterRunState.IDLE, PrinterRunState.PRINTING -> EmeraldReady
         PrinterRunState.CONNECTING, PrinterRunState.HEATING, PrinterRunState.PAUSED -> AmberWarn
@@ -113,7 +139,7 @@ fun PrinterTabScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = tel.machineName,
+                    text = if (tel.printerStatus.isNotBlank()) "${tel.machineName} • ${tel.printerStatus}" else tel.machineName,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -153,7 +179,7 @@ fun PrinterTabScreen(
                 title = "Nozzle",
                 currentTempC = tel.nozzleTempC,
                 targetTempC = tel.nozzleTargetC,
-                maxTempC = 290f,
+                maxTempC = 300f,
                 accentColor = HotendOrange,
                 modifier = Modifier.weight(1f)
             )
@@ -164,6 +190,61 @@ fun PrinterTabScreen(
                 maxTempC = 120f,
                 accentColor = TechCyan,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Live job progress from /detail
+        if (tel.isConnected && (tel.runState == PrinterRunState.PRINTING || tel.runState == PrinterRunState.PAUSED ||
+                tel.runState == PrinterRunState.HEATING)
+        ) {
+            SectionCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = tel.printFileName.ifBlank { "Current job" },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${tel.progressPercent}%",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = HotendOrange
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { tel.progressPercent / 100f },
+                        color = HotendOrange,
+                        trackColor = ForgeSurfaceHighest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                    )
+                    if (tel.totalLayers > 0) {
+                        Text(
+                            text = "Layer ${tel.printLayer} / ${tel.totalLayers}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Optional MJPEG camera (5M Pro / add-on camera)
+        if (tel.isConnected && cfg.cameraEnabled) {
+            val camUrl = tel.cameraStreamUrl.ifBlank { FlashForgeHttpClient.defaultCameraUrl(cfg.ip) }
+            MjpegCameraView(
+                url = camUrl,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, ForgeOutline, RoundedCornerShape(14.dp))
+                    .testTag("printer_camera")
             )
         }
 
@@ -211,14 +292,14 @@ fun PrinterTabScreen(
                         onClick = { viewModel.togglePauseResumePrint() }
                     )
                     MachineControlButton(
-                        label = "Stop",
+                        label = "Cancel",
                         icon = Icons.Rounded.Stop,
                         accentColor = RubyHole,
                         active = false,
                         contentDesc = stringResource(R.string.cd_stop_print),
                         testTagName = "printer_control_stop",
                         modifier = Modifier.weight(1f),
-                        onClick = { viewModel.stopPrintJob() }
+                        onClick = { confirmCancel = true }
                     )
                 }
             }
@@ -311,6 +392,19 @@ fun PrinterTabScreen(
                         )
                     }
                 }
+
+                tel.lastUploadedFile?.let { file ->
+                    OutlinedButton(
+                        onClick = { viewModel.reprintLastUpload() },
+                        enabled = tel.isConnected && !state.isSendingJob,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reprint_button")
+                    ) {
+                        Text("Print $file again (already on printer)", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
 
@@ -339,57 +433,26 @@ fun PrinterTabScreen(
                         )
                     }
 
-                    // Quick Port Toggle 8898 / 8899
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(8898, 8899).forEach { p ->
-                            FilterChip(
-                                selected = cfg.port == p,
-                                onClick = { viewModel.updatePrinterConfig { it.copy(port = p) } },
-                                label = { Text(":$p", style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = HotendOrangeContainer,
-                                    selectedLabelColor = HotendOrange
-                                )
-                            )
-                        }
-                    }
+                    Text(
+                        text = "HTTP :${FlashForgeHttpClient.PORT}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                // IP & Port Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = cfg.ip,
-                        onValueChange = { v -> viewModel.updatePrinterConfig { it.copy(ip = v) } },
-                        label = { Text("Printer IP") },
-                        placeholder = { Text("192.168.1.100") },
-                        singleLine = true,
-                        colors = printerFieldColors(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1.7f)
-                            .testTag("printer_ip_input")
-                    )
-                    OutlinedTextField(
-                        value = cfg.port.toString(),
-                        onValueChange = { v ->
-                            val parsed = v.filter { it.isDigit() }.take(5).toIntOrNull()
-                            if (parsed != null) {
-                                viewModel.updatePrinterConfig { it.copy(port = parsed) }
-                            }
-                        },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = printerFieldColors(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("printer_port_input")
-                    )
-                }
+                OutlinedTextField(
+                    value = cfg.ip,
+                    onValueChange = { v -> viewModel.updatePrinterConfig { it.copy(ip = v.trim()) } },
+                    label = { Text("Printer IP") },
+                    placeholder = { Text("192.168.1.100") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    colors = printerFieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("printer_ip_input")
+                )
 
                 // Serial Number & Check Code Row
                 Row(
@@ -421,6 +484,25 @@ fun PrinterTabScreen(
                             .testTag("printer_checkcode_input")
                     )
                 }
+
+                Text(
+                    text = "Find these on the printer: Settings → Network → LAN-only mode. Stored only on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                SettingSwitchRow(
+                    title = "Level bed before print",
+                    checked = cfg.levelBeforePrint,
+                    testTagName = "level_before_print_toggle",
+                    onCheckedChange = { c -> viewModel.updatePrinterConfig { it.copy(levelBeforePrint = c) } }
+                )
+                SettingSwitchRow(
+                    title = "Camera view (:${FlashForgeHttpClient.CAMERA_PORT}/?action=stream)",
+                    checked = cfg.cameraEnabled,
+                    testTagName = "camera_toggle",
+                    onCheckedChange = { c -> viewModel.updatePrinterConfig { it.copy(cameraEnabled = c) } }
+                )
 
                 Text(
                     text = tel.statusNote,
@@ -483,7 +565,7 @@ fun PrinterTabScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "LAN Telemetry Console",
+                        text = "LAN Console",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -499,7 +581,7 @@ fun PrinterTabScreen(
                 ) {
                     if (tel.logs.isEmpty()) {
                         Text(
-                            text = "No LAN packets exchanged yet. Port 8899 uses TCP M-Codes; Port 8898 uses HTTP LAN API.",
+                            text = "No requests yet. PrintForge talks to the printer's HTTP API on port 8898.",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -577,6 +659,33 @@ private fun MachineControlButton(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    checked: Boolean,
+    testTagName: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.onPrimary, checkedTrackColor = HotendOrange),
+            modifier = Modifier.testTag(testTagName)
+        )
     }
 }
 

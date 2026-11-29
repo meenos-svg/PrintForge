@@ -9,6 +9,10 @@ import com.example.model.AiPartResult
 import com.example.model.BooleanMode
 import com.example.model.BuiltSceneMesh
 import com.example.model.ConsoleEntry
+import com.example.model.MAX_BED_TEMP_C
+import com.example.model.MAX_NOZZLE_TEMP_C
+import com.example.model.MaterialPreset
+import com.example.model.NozzleSize
 import com.example.model.DesignDrawerMode
 import com.example.model.ParametricKind
 import com.example.model.PartGeometry
@@ -23,11 +27,13 @@ import com.example.model.StudioTab
 import com.example.services.AiPartRepository
 import com.example.services.FirebaseAiPartRepository
 import com.example.services.GeometryEngine
-import com.example.services.LanPrinterNetworkService
-import com.example.services.PrinterActionResult
-import com.example.services.PrinterNetworkClient
-import com.example.services.PrintForgeSlicerService
-import com.example.services.SlicerEngine
+import com.example.network.FlashForgeHttpClient
+import com.example.network.PrinterActionResult
+import com.example.network.PrinterClient
+import com.example.network.PrinterStatus
+import com.example.slicer.AdventurerSlicer
+import com.example.slicer.SliceException
+import com.example.slicer.SlicerEngine
 import com.example.services.StlExportPayload
 import com.example.services.StlExporter
 import kotlinx.coroutines.CancellationException
@@ -52,8 +58,9 @@ data class StudioUiState(
     // Design Tab
     val parts: List<ScenePart> = defaultStarterParts(),
     val selectedPartId: String? = null,
-    val builtMesh: BuiltSceneMesh = GeometryEngine.buildSceneMesh(defaultStarterParts()),
-    val isComputingCsg: Boolean = false,
+    // Built off the main thread in StudioViewModel.init; empty until then.
+    val builtMesh: BuiltSceneMesh = GeometryEngine.buildSceneMesh(emptyList()),
+    val isComputingCsg: Boolean = true,
     val showHoleGuides: Boolean = true,
     val isDrawerExpanded: Boolean = true,
     val drawerMode: DesignDrawerMode = DesignDrawerMode.PARAMETRIC,
@@ -105,8 +112,8 @@ private fun defaultStarterParts(): List<ScenePart> = listOf(
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferences = StudioPreferences(application.applicationContext)
-    private val slicerService: SlicerEngine = PrintForgeSlicerService()
-    private val printerService: PrinterNetworkClient = LanPrinterNetworkService()
+    private val slicerService: SlicerEngine = AdventurerSlicer()
+    private val printerService: PrinterClient = FlashForgeHttpClient()
     private val aiRepository: AiPartRepository = FirebaseAiPartRepository()
 
     private val _uiState = MutableStateFlow(
@@ -116,9 +123,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var telemetryPollJob: Job? = null
     private var meshRebuildJob: Job? = null
+    private var sliceJob: Job? = null
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        scheduleMeshRebuild(_uiState.value.parts, debounce = false)
         viewModelScope.launch {
             val savedPrinter = preferences.printerConfigFlow.first()
             val savedSlice = preferences.sliceSettingsFlow.first()
@@ -131,10 +140,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun scheduleMeshRebuild(parts: List<ScenePart>) {
+    private fun scheduleMeshRebuild(parts: List<ScenePart>, debounce: Boolean = true) {
         meshRebuildJob?.cancel()
         meshRebuildJob = viewModelScope.launch {
             _uiState.update { it.copy(isComputingCsg = true) }
+            // CSG can't be interrupted once started, so wait for slider drags to settle
+            // instead of queueing a rebuild for every intermediate value.
+            if (debounce) delay(MESH_DEBOUNCE_MS)
             val built = withContext(Dispatchers.Default) {
                 GeometryEngine.buildSceneMesh(parts)
             }
@@ -176,34 +188,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun selectParametricKind(kind: ParametricKind) {
         var nextParts: List<ScenePart> = emptyList()
         _uiState.update { state ->
-            val newGeom: PartGeometry = when (kind) {
-                ParametricKind.L_BRACKET -> state.lBracketSpec
-                ParametricKind.PROJECT_BOX -> state.projectBoxSpec
-                ParametricKind.PIPE_ADAPTER -> state.pipeAdapterSpec
-                ParametricKind.SPACER_SHIM -> state.spacerShimSpec
-            }
-            val colorHex = when (kind) {
-                ParametricKind.L_BRACKET -> 0xFFFF6B2B
-                ParametricKind.PROJECT_BOX -> 0xFF38BDF8
-                ParametricKind.PIPE_ADAPTER -> 0xFF22C55E
-                ParametricKind.SPACER_SHIM -> 0xFFF59E0B
-            }
-            val updatedPart = ScenePart(
-                name = kind.label,
-                geometry = newGeom,
-                mode = BooleanMode.SOLID,
-                tintHex = colorHex
-            )
-            nextParts = listOf(updatedPart)
+            val geometry = specFor(state, kind)
+            val part = ScenePart(name = kind.label, geometry = geometry, tintHex = tintFor(kind))
+            // Swap the generated part but keep any primitives and holes the user added.
+            nextParts = state.parts.filterNot { it.geometry.isParametric() } + part
             state.copy(
                 activeParametricKind = kind,
                 parts = nextParts,
-                selectedPartId = updatedPart.id,
+                selectedPartId = part.id,
                 sliceOutdated = state.sliceResult != null
             )
         }
         scheduleMeshRebuild(nextParts)
     }
+
+    private fun specFor(state: StudioUiState, kind: ParametricKind): PartGeometry = when (kind) {
+        ParametricKind.L_BRACKET -> state.lBracketSpec
+        ParametricKind.PROJECT_BOX -> state.projectBoxSpec
+        ParametricKind.PIPE_ADAPTER -> state.pipeAdapterSpec
+        ParametricKind.SPACER_SHIM -> state.spacerShimSpec
+    }
+
+    private fun tintFor(kind: ParametricKind): Long = when (kind) {
+        ParametricKind.L_BRACKET -> 0xFFFF6B2B
+        ParametricKind.PROJECT_BOX -> 0xFF38BDF8
+        ParametricKind.PIPE_ADAPTER -> 0xFF22C55E
+        ParametricKind.SPACER_SHIM -> 0xFFF59E0B
+    }
+
+    private fun PartGeometry.isParametric() = this is PartGeometry.LBracket || this is PartGeometry.ProjectBox ||
+        this is PartGeometry.PipeAdapter || this is PartGeometry.SpacerShim
 
     fun updateLBracket(transform: (PartGeometry.LBracket) -> PartGeometry.LBracket) {
         var nextParts: List<ScenePart> = emptyList()
@@ -257,18 +271,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         geometry: PartGeometry,
         tintHex: Long
     ): StudioUiState {
-        val selected = state.selectedPart
-        val updatedParts = if (selected != null && selected.geometry::class == geometry::class) {
-            state.parts.map { if (it.id == selected.id) it.copy(geometry = geometry) else it }
+        // Edit the selected part if it is this kind, else the first part of this kind, else add
+        // one (replacing a different generated part). Primitives and holes are never removed.
+        val target = state.selectedPart?.takeIf { it.geometry::class == geometry::class }
+            ?: state.parts.firstOrNull { it.geometry::class == geometry::class }
+        val updatedParts: List<ScenePart>
+        val targetId: String
+        if (target != null) {
+            updatedParts = state.parts.map { if (it.id == target.id) it.copy(geometry = geometry) else it }
+            targetId = target.id
         } else {
             val part = ScenePart(name = kind.label, geometry = geometry, tintHex = tintHex)
-            listOf(part)
+            updatedParts = state.parts.filterNot { it.geometry.isParametric() } + part
+            targetId = part.id
         }
-        val nextId = if (selected != null && selected.geometry::class == geometry::class) selected.id else updatedParts.first().id
         return state.copy(
             activeParametricKind = kind,
             parts = updatedParts,
-            selectedPartId = nextId,
+            selectedPartId = targetId,
             sliceOutdated = state.sliceResult != null
         )
     }
@@ -481,7 +501,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Exports (Storage Access Framework) ---
+
+    /** Writes the current STL or G-code to a user-picked document on a background thread. */
+    fun writeExport(uri: android.net.Uri, kind: ExportKind) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (bytes, label) = when (kind) {
+                        ExportKind.STL -> {
+                            val p = buildValidatedStlPayload() ?: error("No solid parts to export")
+                            p.bytes to "${p.filename} (${p.bytes.size / 1024} KB • ${if (p.manifoldReport.isWatertight) "watertight" else "has open edges"})"
+                        }
+                        ExportKind.GCODE -> {
+                            val g = _uiState.value.sliceResult ?: error("Nothing sliced yet")
+                            val b = g.gcode.toByteArray(Charsets.UTF_8)
+                            b to "${g.jobName} (${b.size / 1024} KB)"
+                        }
+                    }
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Couldn't open the file")
+                    label
+                }
+            }
+            showBanner(result.fold({ "Saved $it" }, { "Save failed: ${it.localizedMessage ?: "write error"}" }))
+        }
+    }
+
     // --- Validated Binary STL Export ---
+
+    fun stlFileName(): String? {
+        val state = _uiState.value
+        if (state.builtMesh.triangles.none { !it.isHole }) return null
+        return (state.selectedPart?.name ?: "PrintForge_Part").replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32) + ".stl"
+    }
 
     fun buildValidatedStlPayload(): StlExportPayload? {
         val state = _uiState.value
@@ -490,12 +543,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return StlExporter.generateValidatedBinaryStl(state.builtMesh, baseName)
     }
 
-    // --- Slice Tab (Planar CoreXY Slicer + Layer Preview) ---
+    // --- Slice Tab (Adventurer 5M slicer + layer preview) ---
 
     fun updateSliceSettings(transform: (SliceSettings) -> SliceSettings) {
-        val next = transform(_uiState.value.sliceSettings)
+        val next = transform(_uiState.value.sliceSettings).let {
+            it.copy(
+                layerHeightMm = it.layerHeightMm.coerceIn(it.nozzle.minLayerMm, it.nozzle.maxLayerMm),
+                nozzleTempC = it.nozzleTempC.coerceIn(150, MAX_NOZZLE_TEMP_C),
+                bedTempC = it.bedTempC.coerceIn(0, MAX_BED_TEMP_C),
+                wallCount = it.wallCount.coerceIn(1, 6),
+                infillPercent = it.infillPercent.coerceIn(0, 100)
+            )
+        }
         _uiState.update { it.copy(sliceSettings = next, sliceOutdated = it.sliceResult != null) }
         viewModelScope.launch { preferences.saveSliceSettings(next) }
+    }
+
+    /** Switching nozzle resets the layer height to half the nozzle diameter. */
+    fun selectNozzle(nozzle: NozzleSize) {
+        updateSliceSettings { it.copy(nozzle = nozzle, layerHeightMm = nozzle.defaultLayerMm) }
+    }
+
+    /** Applying a material preset sets its nozzle and bed temperatures. */
+    fun selectMaterial(material: MaterialPreset) {
+        updateSliceSettings { it.copy(material = material, nozzleTempC = material.nozzleTempC, bedTempC = material.bedTempC) }
+    }
+
+    fun setPauseLayers(text: String) {
+        updateSliceSettings { it.copy(pauseAtLayers = StudioPreferences.parseLayerList(text)) }
     }
 
     fun selectPreviewLayer(index: Int) {
@@ -511,28 +586,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showBanner("Add a solid part on the Design tab before slicing.")
             return
         }
-        viewModelScope.launch {
+        sliceJob?.cancel()
+        sliceJob = viewModelScope.launch {
             _uiState.update { it.copy(isSlicing = true) }
             val jobName = (state.selectedPart?.name ?: "PrintForge_Job")
                 .replace(Regex("[^a-zA-Z0-9_-]"), "_")
                 .take(28) + ".gcode"
-            val result = withContext(Dispatchers.Default) {
-                slicerService.slice(state.builtMesh, state.sliceSettings, jobName)
-            }
-            val midLayer = (result.layerPreviews.size / 2).coerceAtLeast(0)
-            _uiState.update {
-                it.copy(
-                    isSlicing = false,
-                    sliceResult = result,
-                    selectedPreviewLayerIndex = midLayer,
-                    sliceOutdated = false,
-                    statusBanner = "Sliced ${result.layerCount} planar layers (${result.totalLines} G-Code lines)"
-                )
+            try {
+                val result = slicerService.slice(state.builtMesh, state.sliceSettings, jobName)
+                val ignored = state.sliceSettings.pauseAtLayers - result.pauseLayers.toSet()
+                _uiState.update {
+                    it.copy(
+                        isSlicing = false,
+                        sliceResult = result,
+                        selectedPreviewLayerIndex = result.layerPreviews.lastIndex.coerceAtLeast(0),
+                        sliceOutdated = false,
+                        statusBanner = buildString {
+                            append("Sliced ${result.layerCount} layers (${result.totalLines} G-code lines)")
+                            if (ignored.isNotEmpty()) append(" • ignored pause layers ${ignored.joinToString()} (valid: 2–${result.layerCount})")
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SliceException) {
+                _uiState.update { it.copy(isSlicing = false, statusBanner = e.message) }
+            } catch (e: Exception) {
+                Log.e("StudioViewModel", "Slicing failed", e)
+                _uiState.update { it.copy(isSlicing = false, statusBanner = "Slicing failed: ${e.localizedMessage ?: e.javaClass.simpleName}") }
             }
         }
     }
 
-    // --- Printer LAN Control Tab ---
+    // --- Printer Tab (Flashforge HTTP API, port 8898) ---
 
     fun updatePrinterConfig(transform: (PrinterConfig) -> PrinterConfig) {
         val next = transform(_uiState.value.printerConfig)
@@ -541,210 +627,156 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun connectOrDisconnectPrinter() {
-        if (_uiState.value.telemetry.isConnected) {
-            disconnectPrinter()
-        } else {
-            connectPrinter()
-        }
+        if (_uiState.value.telemetry.isConnected) disconnectPrinter() else connectPrinter()
     }
 
     private fun connectPrinter() {
         val cfg = _uiState.value.printerConfig
         viewModelScope.launch {
-            appendLog("SYS", "Connecting to ${cfg.ip}:${cfg.port}...")
+            appendLog("SYS", "Connecting to http://${cfg.ip.trim()}:${FlashForgeHttpClient.PORT} ...")
             _uiState.update {
-                it.copy(
-                    telemetry = it.telemetry.copy(
-                        runState = PrinterRunState.CONNECTING,
-                        statusNote = "Connecting to ${cfg.ip}:${cfg.port}..."
-                    )
-                )
+                it.copy(telemetry = it.telemetry.copy(runState = PrinterRunState.CONNECTING, statusNote = "Connecting..."))
             }
             when (val res = printerService.connect(cfg)) {
                 is PrinterActionResult.Success -> {
-                    val snap = res.snapshot
                     appendLog("RX", res.message)
                     _uiState.update { state ->
                         state.copy(
-                            telemetry = state.telemetry.copy(
-                                isConnected = true,
-                                runState = PrinterRunState.IDLE,
-                                machineName = snap?.machineName ?: state.telemetry.machineName,
-                                nozzleTempC = snap?.nozzleTempC ?: state.telemetry.nozzleTempC,
-                                nozzleTargetC = snap?.nozzleTargetC ?: state.telemetry.nozzleTargetC,
-                                bedTempC = snap?.bedTempC ?: state.telemetry.bedTempC,
-                                bedTargetC = snap?.bedTargetC ?: state.telemetry.bedTargetC,
-                                statusNote = res.message
-                            ),
-                            statusBanner = "Printer connected on LAN"
+                            telemetry = applyStatus(state.telemetry.copy(isConnected = true, statusNote = res.message), res.status),
+                            statusBanner = "Printer connected"
                         )
                     }
                     startTelemetryPolling()
                 }
                 is PrinterActionResult.Failure -> {
                     appendLog("ERR", res.reason)
-                    _uiState.update { state ->
-                        state.copy(
-                            telemetry = state.telemetry.copy(
-                                isConnected = false,
-                                runState = PrinterRunState.ERROR,
-                                statusNote = res.reason
-                            )
-                        )
+                    _uiState.update {
+                        it.copy(telemetry = it.telemetry.copy(isConnected = false, runState = PrinterRunState.ERROR, statusNote = res.reason))
                     }
                 }
             }
         }
     }
 
-    private fun disconnectPrinter() {
+    private fun disconnectPrinter(note: String = "Disconnected.", isError: Boolean = false) {
         telemetryPollJob?.cancel()
         telemetryPollJob = null
-        viewModelScope.launch {
-            val res = printerService.disconnect()
-            val msg = when (res) {
-                is PrinterActionResult.Success -> res.message
-                is PrinterActionResult.Failure -> res.reason
-            }
-            appendLog("SYS", msg)
-            _uiState.update { state ->
-                state.copy(
-                    telemetry = state.telemetry.copy(
-                        isConnected = false,
-                        runState = PrinterRunState.DISCONNECTED,
-                        uploadProgress = null,
-                        statusNote = msg
-                    )
+        printerService.disconnect()
+        appendLog("SYS", note)
+        _uiState.update { state ->
+            state.copy(
+                telemetry = state.telemetry.copy(
+                    isConnected = false,
+                    runState = if (isError) PrinterRunState.ERROR else PrinterRunState.DISCONNECTED,
+                    uploadProgress = null,
+                    statusNote = note
                 )
-            }
+            )
         }
     }
 
     private fun startTelemetryPolling() {
         telemetryPollJob?.cancel()
         telemetryPollJob = viewModelScope.launch {
+            var failures = 0
             while (isActive && _uiState.value.telemetry.isConnected) {
-                delay(3000)
+                delay(POLL_INTERVAL_MS)
                 when (val res = printerService.pollStatus()) {
                     is PrinterActionResult.Success -> {
-                        val snap = res.snapshot
-                        if (snap != null) {
-                            _uiState.update { state ->
-                                state.copy(
-                                    telemetry = state.telemetry.copy(
-                                        nozzleTempC = snap.nozzleTempC ?: state.telemetry.nozzleTempC,
-                                        nozzleTargetC = snap.nozzleTargetC ?: state.telemetry.nozzleTargetC,
-                                        bedTempC = snap.bedTempC ?: state.telemetry.bedTempC,
-                                        bedTargetC = snap.bedTargetC ?: state.telemetry.bedTargetC,
-                                        progressPercent = snap.progressPercent ?: state.telemetry.progressPercent
-                                    )
-                                )
-                            }
-                        }
+                        failures = 0
+                        _uiState.update { it.copy(telemetry = applyStatus(it.telemetry, res.status)) }
                     }
                     is PrinterActionResult.Failure -> {
+                        failures++
                         appendLog("ERR", res.reason)
+                        if (failures >= MAX_POLL_FAILURES) {
+                            disconnectPrinter("Lost connection after $failures failed status checks: ${res.reason}", isError = true)
+                        }
                     }
                 }
             }
         }
     }
 
+    private fun applyStatus(t: PrinterTelemetry, s: PrinterStatus?): PrinterTelemetry {
+        if (s == null) return t
+        return t.copy(
+            runState = runStateFor(s.status),
+            printerStatus = s.status,
+            machineName = s.machineName,
+            nozzleTempC = s.nozzleTempC ?: t.nozzleTempC,
+            nozzleTargetC = s.nozzleTargetC ?: t.nozzleTargetC,
+            bedTempC = s.bedTempC ?: t.bedTempC,
+            bedTargetC = s.bedTargetC ?: t.bedTargetC,
+            progressPercent = s.progressPercent,
+            printLayer = s.printLayer,
+            totalLayers = s.totalLayers,
+            printFileName = s.printFileName,
+            ledEnabled = s.lightOn ?: t.ledEnabled,
+            cameraStreamUrl = s.cameraStreamUrl
+        )
+    }
+
+    private fun runStateFor(status: String): PrinterRunState = when (status.lowercase(Locale.US)) {
+        "printing", "working" -> PrinterRunState.PRINTING
+        "heating" -> PrinterRunState.HEATING
+        "paused", "pausing" -> PrinterRunState.PAUSED
+        "error" -> PrinterRunState.ERROR
+        else -> PrinterRunState.IDLE
+    }
+
     fun sendHomeCommand() {
-        runPrinterCommand("TX", "~G28 Home All") { printerService.homeAll() }
+        runPrinterCommand("TX", "Home all axes (G28 job)") { printerService.homeAxes() }
     }
 
     fun togglePrinterLed() {
-        val nextLed = !_uiState.value.telemetry.ledEnabled
-        viewModelScope.launch {
-            appendLog("TX", if (nextLed) "~M146 LED ON" else "~M146 LED OFF")
-            when (val res = printerService.setLed(nextLed)) {
-                is PrinterActionResult.Success -> {
-                    appendLog("RX", res.message)
-                    _uiState.update {
-                        it.copy(
-                            telemetry = it.telemetry.copy(
-                                ledEnabled = nextLed,
-                                statusNote = res.message
-                            )
-                        )
-                    }
-                }
-                is PrinterActionResult.Failure -> {
-                    appendLog("ERR", res.reason)
-                    _uiState.update { it.copy(telemetry = it.telemetry.copy(statusNote = res.reason)) }
+        val next = !_uiState.value.telemetry.ledEnabled
+        runPrinterCommand("TX", if (next) "lightControl_cmd open" else "lightControl_cmd close") {
+            printerService.setLight(next).also { res ->
+                if (res is PrinterActionResult.Success) {
+                    _uiState.update { it.copy(telemetry = it.telemetry.copy(ledEnabled = next)) }
                 }
             }
         }
     }
 
     fun togglePauseResumePrint() {
-        val isPaused = _uiState.value.telemetry.runState == PrinterRunState.PAUSED
-        viewModelScope.launch {
-            appendLog("TX", if (isPaused) "~M24 Resume" else "~M25 Pause")
-            val res = if (isPaused) printerService.resumePrint() else printerService.pausePrint()
-            when (res) {
-                is PrinterActionResult.Success -> {
-                    appendLog("RX", res.message)
-                    _uiState.update {
-                        it.copy(
-                            telemetry = it.telemetry.copy(
-                                runState = if (isPaused) PrinterRunState.PRINTING else PrinterRunState.PAUSED,
-                                statusNote = res.message
-                            )
-                        )
-                    }
-                }
-                is PrinterActionResult.Failure -> {
-                    appendLog("ERR", res.reason)
-                    _uiState.update { it.copy(telemetry = it.telemetry.copy(statusNote = res.reason)) }
-                }
-            }
+        val paused = _uiState.value.telemetry.runState == PrinterRunState.PAUSED
+        runPrinterCommand("TX", if (paused) "jobCtl_cmd continue" else "jobCtl_cmd pause") {
+            if (paused) printerService.resumePrint() else printerService.pausePrint()
         }
     }
 
     fun stopPrintJob() {
-        viewModelScope.launch {
-            appendLog("TX", "~M26 Emergency Stop")
-            when (val res = printerService.stopPrint()) {
-                is PrinterActionResult.Success -> {
-                    appendLog("RX", res.message)
-                    _uiState.update {
-                        it.copy(
-                            telemetry = it.telemetry.copy(
-                                runState = PrinterRunState.IDLE,
-                                progressPercent = 0,
-                                statusNote = res.message
-                            )
-                        )
-                    }
-                }
-                is PrinterActionResult.Failure -> {
-                    appendLog("ERR", res.reason)
-                    _uiState.update { it.copy(telemetry = it.telemetry.copy(statusNote = res.reason)) }
-                }
-            }
-        }
+        runPrinterCommand("TX", "jobCtl_cmd cancel") { printerService.cancelPrint() }
     }
 
     fun sendAndPrintSlicedGcode() {
         val slice = _uiState.value.sliceResult
         if (slice == null) {
-            showBanner("Slice your part in the Slice tab to generate G-Code first.")
+            showBanner("Slice your part in the Slice tab to generate G-code first.")
             return
         }
+        if (!_uiState.value.telemetry.isConnected) {
+            showBanner("Connect to the printer first.")
+            return
+        }
+        if (_uiState.value.sliceOutdated) {
+            showBanner("The model or settings changed since slicing — tap Generate G-Code again first.")
+            return
+        }
+        val runState = _uiState.value.telemetry.runState
+        if (runState == PrinterRunState.PRINTING || runState == PrinterRunState.PAUSED || runState == PrinterRunState.HEATING) {
+            showBanner("The printer is busy with another job. Cancel or wait for it to finish first.")
+            return
+        }
+        val level = _uiState.value.printerConfig.levelBeforePrint
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isSendingJob = true,
-                    telemetry = it.telemetry.copy(uploadProgress = 0.05f)
-                )
-            }
-            appendLog("TX", "Uploading ${slice.jobName} (${slice.gcode.length / 1024} KB)...")
-            val res = printerService.sendAndPrintGcode(slice.jobName, slice.gcode) { progress ->
-                _uiState.update { state ->
-                    state.copy(telemetry = state.telemetry.copy(uploadProgress = progress))
-                }
+            _uiState.update { it.copy(isSendingJob = true, telemetry = it.telemetry.copy(uploadProgress = 0f)) }
+            appendLog("TX", "POST /uploadGcode ${slice.jobName} (${slice.gcode.length / 1024} KB, printNow=1)")
+            val bytes = withContext(Dispatchers.Default) { slice.gcode.toByteArray(Charsets.UTF_8) }
+            val res = printerService.uploadAndPrint(slice.jobName, bytes, printNow = true, levelBeforePrint = level) { p ->
+                _uiState.update { state -> state.copy(telemetry = state.telemetry.copy(uploadProgress = p)) }
             }
             when (res) {
                 is PrinterActionResult.Success -> {
@@ -752,29 +784,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isSendingJob = false,
-                            telemetry = it.telemetry.copy(
-                                runState = PrinterRunState.PRINTING,
-                                uploadProgress = null,
-                                statusNote = res.message
-                            ),
-                            statusBanner = "Print job started on printer"
+                            telemetry = it.telemetry.copy(uploadProgress = null, statusNote = res.message, lastUploadedFile = slice.jobName),
+                            statusBanner = "Print started on printer"
                         )
                     }
                 }
                 is PrinterActionResult.Failure -> {
                     appendLog("ERR", res.reason)
                     _uiState.update {
-                        it.copy(
-                            isSendingJob = false,
-                            telemetry = it.telemetry.copy(
-                                uploadProgress = null,
-                                statusNote = res.reason
-                            )
-                        )
+                        it.copy(isSendingJob = false, telemetry = it.telemetry.copy(uploadProgress = null, statusNote = res.reason))
                     }
                 }
             }
         }
+    }
+
+    /** Re-prints the last uploaded file from printer storage via /printGcode (no re-upload). */
+    fun reprintLastUpload() {
+        val file = _uiState.value.telemetry.lastUploadedFile ?: return
+        val level = _uiState.value.printerConfig.levelBeforePrint
+        runPrinterCommand("TX", "POST /printGcode $file") { printerService.printStoredFile(file, level) }
     }
 
     private fun runPrinterCommand(dir: String, label: String, block: suspend () -> PrinterActionResult) {
@@ -784,6 +813,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 is PrinterActionResult.Success -> {
                     appendLog("RX", res.message)
                     _uiState.update { it.copy(telemetry = it.telemetry.copy(statusNote = res.message)) }
+                    // Refresh right away so state changes (pause, light, ...) show without waiting.
+                    (printerService.pollStatus() as? PrinterActionResult.Success)?.let { r ->
+                        _uiState.update { it.copy(telemetry = applyStatus(it.telemetry, r.status)) }
+                    }
                 }
                 is PrinterActionResult.Failure -> {
                     appendLog("ERR", res.reason)
@@ -808,6 +841,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         telemetryPollJob?.cancel()
         meshRebuildJob?.cancel()
+        sliceJob?.cancel()
+        printerService.disconnect()
         super.onCleared()
     }
+
+    private companion object {
+        const val POLL_INTERVAL_MS = 2_000L
+        const val MESH_DEBOUNCE_MS = 120L
+        const val MAX_POLL_FAILURES = 3
+    }
 }
+
+enum class ExportKind { STL, GCODE }

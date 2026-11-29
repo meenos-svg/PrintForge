@@ -14,5 +14,5 @@
     <string name="cd_home_printer">Home all printer axes</string>
     <string name="cd_toggle_led">Toggle chamber LED light</string>
     <string name="cd_pause_print">Pause or resume print</string>
-    <string name="cd_stop_print">Emergency stop print</string>
+    <string name="cd_stop_print">Cancel print</string>
 </resources>
