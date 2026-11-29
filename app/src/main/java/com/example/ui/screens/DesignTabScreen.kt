@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AiProvider
 import com.example.model.BooleanMode
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.model.DesignDrawerMode
 import com.example.model.ParametricKind
 import com.example.model.PartGeometry
@@ -863,12 +871,18 @@ private fun AiPartGeneratorSection(
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = stringResource(R.string.ai_firebase_logic_label),
+                text = when (state.aiSettings.provider) {
+                    AiProvider.BUILT_IN -> stringResource(R.string.ai_firebase_logic_label)
+                    AiProvider.GEMINI_KEY -> "Using your Gemini API key (${state.aiSettings.geminiModel.ifBlank { "default model" }})"
+                    AiProvider.OPENAI_COMPATIBLE -> "Using ${state.aiSettings.openAiModel.ifBlank { "your model" }} at ${state.aiSettings.openAiBaseUrl}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
+
+    AiSourceSettings(state = state, viewModel = viewModel)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1015,4 +1029,163 @@ private fun AiPartGeneratorSection(
             }
         }
     }
+}
+
+/** "AI source" picker: built-in Firebase AI, your own Gemini API key, or any OpenAI-compatible API. */
+@Composable
+private fun AiSourceSettings(state: StudioUiState, viewModel: StudioViewModel) {
+    val ai = state.aiSettings
+    var expanded by rememberSaveable { mutableStateOf(ai.provider != AiProvider.BUILT_IN) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("AI source: ${ai.provider.label}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(if (expanded) "Hide" else "Change", style = MaterialTheme.typography.labelMedium, color = TechCyan)
+        }
+        if (!expanded) return@Column
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AiProvider.entries.forEach { p ->
+                FilterChip(
+                    selected = ai.provider == p,
+                    onClick = { viewModel.updateAiSettings { it.copy(provider = p) } },
+                    label = { Text(p.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = HotendOrangeContainer,
+                        selectedLabelColor = HotendOrange
+                    ),
+                    modifier = Modifier.testTag("ai_provider_${p.name.lowercase()}")
+                )
+            }
+        }
+
+        when (ai.provider) {
+            AiProvider.BUILT_IN -> Text(
+                text = "Uses the app's Firebase AI setup. That only exists in builds made in AI Studio; for the GitHub APK, pick your own key.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AiProvider.GEMINI_KEY -> {
+                SecretField(
+                    value = ai.geminiApiKey,
+                    label = "Gemini API key",
+                    testTagName = "ai_gemini_key_input",
+                    onValueChange = { v -> viewModel.updateAiSettings { it.copy(geminiApiKey = v.trim()) } }
+                )
+                AiTextField(
+                    value = ai.geminiModel,
+                    label = "Model",
+                    placeholder = "gemini-3.8-flash",
+                    testTagName = "ai_gemini_model_input",
+                    onValueChange = { v -> viewModel.updateAiSettings { it.copy(geminiModel = v.trim()) } }
+                )
+                Text(
+                    text = "Get a key at aistudio.google.com/apikey. It's stored only on this phone and sent only to Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AiProvider.OPENAI_COMPATIBLE -> {
+                AiTextField(
+                    value = ai.openAiBaseUrl,
+                    label = "Base URL",
+                    placeholder = "https://api.openai.com/v1",
+                    keyboardType = KeyboardType.Uri,
+                    testTagName = "ai_openai_url_input",
+                    onValueChange = { v -> viewModel.updateAiSettings { it.copy(openAiBaseUrl = v.trim()) } }
+                )
+                SecretField(
+                    value = ai.openAiApiKey,
+                    label = "API key (optional for local servers)",
+                    testTagName = "ai_openai_key_input",
+                    onValueChange = { v -> viewModel.updateAiSettings { it.copy(openAiApiKey = v.trim()) } }
+                )
+                AiTextField(
+                    value = ai.openAiModel,
+                    label = "Model",
+                    placeholder = "e.g. gpt-4o-mini, llama3.1",
+                    testTagName = "ai_openai_model_input",
+                    onValueChange = { v -> viewModel.updateAiSettings { it.copy(openAiModel = v.trim()) } }
+                )
+                Text(
+                    text = "Works with OpenAI, OpenRouter, or a local Ollama / LM Studio server (e.g. http://192.168.1.50:11434/v1). " +
+                        "The key is stored only on this phone and sent only to that URL.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiTextField(
+    value: String,
+    label: String,
+    placeholder: String,
+    testTagName: String,
+    onValueChange: (String) -> Unit,
+    keyboardType: KeyboardType = KeyboardType.Text
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = { Text(placeholder, style = MaterialTheme.typography.bodySmall) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = HotendOrange,
+            unfocusedBorderColor = ForgeOutline,
+            focusedContainerColor = ForgeSurfaceHigh,
+            unfocusedContainerColor = ForgeSurfaceHigh
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTagName)
+    )
+}
+
+/** Masked text field for API keys, with a show/hide toggle. */
+@Composable
+private fun SecretField(value: String, label: String, testTagName: String, onValueChange: (String) -> Unit) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (visible) "Hide key" else "Show key"
+                )
+            }
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = HotendOrange,
+            unfocusedBorderColor = ForgeOutline,
+            focusedContainerColor = ForgeSurfaceHigh,
+            unfocusedContainerColor = ForgeSurfaceHigh
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTagName)
+    )
 }

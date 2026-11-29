@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AiProvider
+import com.example.model.AiSettings
 import com.example.model.MaterialPreset
 import com.example.model.NozzleSize
 import com.example.model.PrinterConfig
@@ -15,8 +17,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /**
- * Local DataStore for printer LAN credentials and slicer settings. The file is excluded from
- * cloud backup and device transfer (see res/xml backup rules) so the check code stays on-device.
+ * Local DataStore for printer LAN credentials, AI API keys and slicer settings. The file is excluded from
+ * cloud backup and device transfer (see res/xml backup rules) so the check code and API keys stay on-device.
  */
 private val Context.studioDataStore by preferencesDataStore(name = "printforge_prefs")
 
@@ -40,6 +42,36 @@ class StudioPreferences(private val context: Context) {
         val RETRACT_LENGTH = floatPreferencesKey("retract_length")
         val RETRACT_SPEED = floatPreferencesKey("retract_speed")
         val PAUSE_LAYERS = stringPreferencesKey("pause_layers")
+
+        val AI_PROVIDER = stringPreferencesKey("ai_provider")
+        val GEMINI_KEY = stringPreferencesKey("ai_gemini_key")
+        val GEMINI_MODEL = stringPreferencesKey("ai_gemini_model")
+        val OPENAI_URL = stringPreferencesKey("ai_openai_url")
+        val OPENAI_KEY = stringPreferencesKey("ai_openai_key")
+        val OPENAI_MODEL = stringPreferencesKey("ai_openai_model")
+    }
+
+    val aiSettingsFlow: Flow<AiSettings> = context.studioDataStore.data.map { prefs ->
+        val d = AiSettings()
+        AiSettings(
+            provider = AiProvider.entries.firstOrNull { it.name == prefs[Keys.AI_PROVIDER] } ?: d.provider,
+            geminiApiKey = prefs[Keys.GEMINI_KEY] ?: "",
+            geminiModel = prefs[Keys.GEMINI_MODEL] ?: d.geminiModel,
+            openAiBaseUrl = prefs[Keys.OPENAI_URL] ?: d.openAiBaseUrl,
+            openAiApiKey = prefs[Keys.OPENAI_KEY] ?: "",
+            openAiModel = prefs[Keys.OPENAI_MODEL] ?: d.openAiModel
+        )
+    }
+
+    suspend fun saveAiSettings(s: AiSettings) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.AI_PROVIDER] = s.provider.name
+            prefs[Keys.GEMINI_KEY] = s.geminiApiKey
+            prefs[Keys.GEMINI_MODEL] = s.geminiModel
+            prefs[Keys.OPENAI_URL] = s.openAiBaseUrl
+            prefs[Keys.OPENAI_KEY] = s.openAiApiKey
+            prefs[Keys.OPENAI_MODEL] = s.openAiModel
+        }
     }
 
     val printerConfigFlow: Flow<PrinterConfig> = context.studioDataStore.data.map { prefs ->
