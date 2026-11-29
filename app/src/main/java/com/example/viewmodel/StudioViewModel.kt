@@ -19,6 +19,11 @@ import com.example.model.DesignDrawerMode
 import com.example.model.ParametricKind
 import com.example.model.PartGeometry
 import com.example.model.PrimitiveKind
+import com.example.model.PartTilt
+import com.example.services.StlImportException
+import com.example.services.StlImporter
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.example.model.PrinterConfig
 import com.example.model.PrinterRunState
 import com.example.model.PrinterTelemetry
@@ -158,9 +163,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 GeometryEngine.buildSceneMesh(parts)
             }
             _uiState.update {
+                val newWarnings = built.warnings - it.builtMesh.warnings.toSet()
                 it.copy(
                     builtMesh = built,
-                    isComputingCsg = false
+                    isComputingCsg = false,
+                    statusBanner = newWarnings.firstOrNull() ?: it.statusBanner
                 )
             }
         }
@@ -326,6 +333,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     acrossFlatsMm = if (mode == BooleanMode.HOLE) 18f else 38f,
                     heightMm = if (mode == BooleanMode.HOLE) 60f else 24f
                 )
+                PrimitiveKind.SPHERE -> PartGeometry.PrimitiveSphere(
+                    diameterMm = if (mode == BooleanMode.HOLE) 20f else 36f
+                )
+                PrimitiveKind.CONE -> PartGeometry.PrimitiveCone(
+                    bottomDiameterMm = if (mode == BooleanMode.HOLE) 16f else 40f,
+                    topDiameterMm = if (mode == BooleanMode.HOLE) 16f else 0f,
+                    heightMm = if (mode == BooleanMode.HOLE) 60f else 36f
+                )
             }
             val part = ScenePart(
                 name = "${kind.label} ${count + 1}",
@@ -337,6 +352,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     mode == BooleanMode.HOLE -> 0xFFF43F5E
                     kind == PrimitiveKind.BOX -> 0xFFFF6B2B
                     kind == PrimitiveKind.CYLINDER -> 0xFF38BDF8
+                    kind == PrimitiveKind.SPHERE -> 0xFFA78BFA
+                    kind == PrimitiveKind.CONE -> 0xFF22C55E
                     else -> 0xFFF59E0B
                 }
             )
@@ -379,7 +396,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         offsetX: Float? = null,
         offsetY: Float? = null,
         offsetZ: Float? = null,
-        rotationZDeg: Float? = null
+        rotationZDeg: Float? = null,
+        tilt: PartTilt? = null
     ) {
         var nextParts: List<ScenePart>? = null
         _uiState.update { state ->
@@ -387,10 +405,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val updated = state.parts.map { part ->
                 if (part.id == targetId) {
                     part.copy(
-                        offsetX = (offsetX ?: part.offsetX).coerceIn(-95f, 95f),
-                        offsetY = (offsetY ?: part.offsetY).coerceIn(-95f, 95f),
-                        offsetZ = (offsetZ ?: part.offsetZ).coerceIn(0f, 160f),
-                        rotationZDeg = rotationZDeg ?: part.rotationZDeg
+                        offsetX = (offsetX ?: part.offsetX).coerceIn(-110f, 110f),
+                        offsetY = (offsetY ?: part.offsetY).coerceIn(-110f, 110f),
+                        offsetZ = (offsetZ ?: part.offsetZ).coerceIn(0f, 200f),
+                        rotationZDeg = rotationZDeg ?: part.rotationZDeg,
+                        tilt = tilt ?: part.tilt
                     )
                 } else {
                     part
@@ -439,6 +458,122 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         nextParts?.let { scheduleMeshRebuild(it) }
+    }
+
+    // --- Files made elsewhere ---
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        getApplication<Application>().contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()
+
+    private fun readBytes(uri: Uri, maxBytes: Long): ByteArray {
+        val resolver = getApplication<Application>().contentResolver
+        val size = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L }
+        }.getOrNull() ?: -1L
+        if (size > maxBytes) throw StlImportException("That file is ${size / 1_048_576} MB; the limit is ${maxBytes / 1_048_576} MB.")
+        return resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw StlImportException("Couldn't open that file.")
+    }
+
+    /** Adds an STL from the phone (e.g. downloaded from Printables/Thingiverse) to the plate. */
+    fun importStl(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isComputingCsg = true) }
+            try {
+                val name = displayName(uri) ?: "model.stl"
+                val mesh = withContext(Dispatchers.IO) { readBytes(uri, MAX_IMPORT_BYTES) }
+                    .let { bytes -> withContext(Dispatchers.Default) { StlImporter.parse(bytes) } }
+                // STL has no units: a model under 10 mm across was probably drawn in inches or metres.
+                val tiny = maxOf(mesh.sizeX, mesh.sizeY, mesh.sizeZ) < 10f
+                val part = ScenePart(
+                    name = name.removeSuffix(".stl").removeSuffix(".STL").take(40),
+                    geometry = PartGeometry.ImportedMesh(fileName = name, mesh = mesh),
+                    mode = BooleanMode.SOLID,
+                    tintHex = 0xFF94A3B8
+                )
+                var nextParts: List<ScenePart> = emptyList()
+                _uiState.update { state ->
+                    nextParts = state.parts + part
+                    state.copy(
+                        parts = nextParts,
+                        selectedPartId = part.id,
+                        sliceOutdated = state.sliceResult != null,
+                        statusBanner = String.format(
+                            Locale.US, "Imported %s • %,d triangles • %.0f × %.0f × %.0f mm%s",
+                            name, mesh.triangleCount, mesh.sizeX, mesh.sizeY, mesh.sizeZ,
+                            if (tiny) " • very small: if it was made in inches, tap ×25.4" else ""
+                        )
+                    )
+                }
+                scheduleMeshRebuild(nextParts, debounce = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StlImportException) {
+                _uiState.update { it.copy(isComputingCsg = false, statusBanner = e.message) }
+            } catch (e: OutOfMemoryError) {
+                _uiState.update { it.copy(isComputingCsg = false, statusBanner = "That model is too large for this phone's memory.") }
+            } catch (e: Exception) {
+                Log.e("StudioViewModel", "STL import failed", e)
+                _uiState.update { it.copy(isComputingCsg = false, statusBanner = "Couldn't import that file: ${e.localizedMessage ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    /** Uploads a G-code file sliced elsewhere (OrcaSlicer, Orca-Flashforge, ...) and starts it. */
+    fun sendGcodeFile(uri: Uri) {
+        val tel = _uiState.value.telemetry
+        if (!tel.isConnected) {
+            showBanner("Connect to the printer first.")
+            return
+        }
+        if (tel.runState == PrinterRunState.PRINTING || tel.runState == PrinterRunState.PAUSED || tel.runState == PrinterRunState.HEATING) {
+            showBanner("The printer is busy with another job. Cancel or wait for it to finish first.")
+            return
+        }
+        val level = _uiState.value.printerConfig.levelBeforePrint
+        viewModelScope.launch {
+            val name = displayName(uri) ?: "job.gcode"
+            if (!name.endsWith(".gcode", true) && !name.endsWith(".gco", true) && !name.endsWith(".g", true)) {
+                showBanner("Pick a .gcode file. 3MF project files need slicing first.")
+                return@launch
+            }
+            _uiState.update { it.copy(isSendingJob = true, telemetry = it.telemetry.copy(uploadProgress = 0f)) }
+            val bytes = try {
+                withContext(Dispatchers.IO) { readBytes(uri, MAX_GCODE_BYTES) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSendingJob = false, telemetry = it.telemetry.copy(uploadProgress = null)) }
+                showBanner(e.message ?: "Couldn't read that file.")
+                return@launch
+            }
+            val head = String(bytes, 0, minOf(bytes.size, 64 * 1024), Charsets.US_ASCII)
+            if (!Regex("(?m)^\\s*G[01] ").containsMatchIn(head) && !head.contains("\nG1 ") && !head.contains("\nG0 ")) {
+                _uiState.update { it.copy(isSendingJob = false, telemetry = it.telemetry.copy(uploadProgress = null)) }
+                showBanner("$name doesn't look like G-code.")
+                return@launch
+            }
+            appendLog("TX", "POST /uploadGcode $name (${bytes.size / 1024} KB, printNow=1)")
+            val res = printerService.uploadAndPrint(name, bytes, printNow = true, levelBeforePrint = level) { p ->
+                _uiState.update { s -> s.copy(telemetry = s.telemetry.copy(uploadProgress = p)) }
+            }
+            when (res) {
+                is PrinterActionResult.Success -> {
+                    appendLog("RX", res.message)
+                    _uiState.update {
+                        it.copy(
+                            isSendingJob = false,
+                            telemetry = it.telemetry.copy(uploadProgress = null, statusNote = res.message, lastUploadedFile = name),
+                            statusBanner = "Print started: $name"
+                        )
+                    }
+                }
+                is PrinterActionResult.Failure -> {
+                    appendLog("ERR", res.reason)
+                    _uiState.update { it.copy(isSendingJob = false, telemetry = it.telemetry.copy(uploadProgress = null, statusNote = res.reason)) }
+                }
+            }
+        }
     }
 
     fun deleteSelectedPart() {
@@ -872,6 +1007,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private companion object {
         const val POLL_INTERVAL_MS = 2_000L
         const val MESH_DEBOUNCE_MS = 120L
+        const val MAX_IMPORT_BYTES = 150L * 1024 * 1024
+        const val MAX_GCODE_BYTES = 300L * 1024 * 1024
         const val MAX_POLL_FAILURES = 3
     }
 }
