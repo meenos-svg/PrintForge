@@ -219,7 +219,8 @@ fun DesignTabScreen(
         // Collapsible Bottom Tool Drawer
         DesignToolDrawer(
             state = state,
-            viewModel = viewModel
+            viewModel = viewModel,
+            onImportStlClick = onImportStlClick
         )
     }
 }
@@ -227,7 +228,8 @@ fun DesignTabScreen(
 @Composable
 private fun DesignToolDrawer(
     state: StudioUiState,
-    viewModel: StudioViewModel
+    viewModel: StudioViewModel,
+    onImportStlClick: () -> Unit
 ) {
     Surface(
         color = ForgeSurface,
