@@ -76,7 +76,9 @@ object GeometryEngine {
         var totalSignedVolMm3 = 0.0
         var csgWasApplied = false
 
-        for (solidPart in solidParts) {
+        val solidGroups = ArrayList<List<CsgEngine.TaggedTriangle>>()
+
+        for ((partIndex, solidPart) in solidParts.withIndex()) {
             var currentTris = buildTransformedRaw(solidPart)
 
             // Built-in parametric screw bores for L-Bracket via real CSG subtraction
@@ -96,10 +98,26 @@ object GeometryEngine {
                 }
             }
 
-            val baseColor = Color(solidPart.tintHex)
-            var partSignedVol = 0.0
+            // 3. Merge this part into any already-placed solids it overlaps (CSG union) so the
+            //    final mesh has no internal faces where parts intersect.
+            val tagged = currentTris.map { CsgEngine.TaggedTriangle(it, partIndex) }
+            val (overlapping, separate) = solidGroups.partition {
+                CsgEngine.boundsOverlap(it.map { t -> t.tri }, currentTris)
+            }
+            var merged = tagged
+            for (group in overlapping) {
+                merged = CsgEngine.union(group, merged)
+                csgWasApplied = true
+            }
+            solidGroups.clear()
+            solidGroups.addAll(separate)
+            solidGroups.add(merged)
+        }
 
-            for (raw in currentTris) {
+        for (group in solidGroups) {
+            var groupSignedVol = 0.0
+            for ((raw, tag) in group) {
+                val sourcePart = solidParts[tag]
                 val n = (raw.v1 - raw.v0).cross(raw.v2 - raw.v0).normalized()
                 finalTriangles.add(
                     Triangle3D(
@@ -107,9 +125,9 @@ object GeometryEngine {
                         v1 = raw.v1,
                         v2 = raw.v2,
                         normal = n,
-                        partId = solidPart.id,
+                        partId = sourcePart.id,
                         isHole = false,
-                        baseColor = baseColor
+                        baseColor = Color(sourcePart.tintHex)
                     )
                 )
                 allSolidRawForValidation.add(raw)
@@ -121,9 +139,10 @@ object GeometryEngine {
                 minZ = min(minZ, min(raw.v0.z, min(raw.v1.z, raw.v2.z)))
                 maxZ = max(maxZ, max(raw.v0.z, max(raw.v1.z, raw.v2.z)))
 
-                partSignedVol += signedTetraVolume(raw.v0, raw.v1, raw.v2)
+                groupSignedVol += signedTetraVolume(raw.v0, raw.v1, raw.v2)
             }
-            totalSignedVolMm3 += abs(partSignedVol)
+            // Volume per merged group, so overlapping parts are no longer double-counted
+            totalSignedVolMm3 += abs(groupSignedVol)
         }
 
         val bounds = if (minX.isFinite()) {
@@ -261,15 +280,15 @@ object GeometryEngine {
     }
 
     private fun buildLBracket(spec: PartGeometry.LBracket): List<RawTriangle> {
-        val tris = ArrayList<RawTriangle>(64)
         val t = spec.thicknessMm.coerceIn(2f, min(spec.legAMm, spec.legBMm) * 0.45f)
         val halfX = spec.legAMm / 2f
         val halfY = spec.widthMm / 2f
+        val components = ArrayList<List<RawTriangle>>(3)
 
         // Horizontal leg (Z: 0..t)
-        tris.addAll(buildBox(-halfX, halfX, -halfY, halfY, 0f, t))
+        components.add(buildBox(-halfX, halfX, -halfY, halfY, 0f, t))
         // Vertical upright leg (Z: t..legB)
-        tris.addAll(buildBox(-halfX, -halfX + t, -halfY, halfY, t, spec.legBMm))
+        components.add(buildBox(-halfX, -halfX + t, -halfY, halfY, t, spec.legBMm))
 
         // Central triangular reinforcement gusset rib
         val g = spec.gussetMm.coerceIn(0f, min(spec.legAMm - t, spec.legBMm - t) * 0.72f)
@@ -284,40 +303,54 @@ object GeometryEngine {
             val q1 = Vec3(xStart + g, ribHalfY, zStart)
             val q2 = Vec3(xStart, ribHalfY, zStart + g)
 
-            tris.add(RawTriangle(p0, p1, p2))
-            tris.add(RawTriangle(q0, q2, q1))
-            addQuad(tris, p1, q1, q2, p2)
-            addQuad(tris, p0, p2, q2, q0)
-            addQuad(tris, p0, q0, q1, p1)
+            val rib = ArrayList<RawTriangle>(8)
+            rib.add(RawTriangle(p0, p1, p2))
+            rib.add(RawTriangle(q0, q2, q1))
+            addQuad(rib, p1, q1, q2, p2)
+            addQuad(rib, p0, p2, q2, q0)
+            addQuad(rib, p0, q0, q1, p1)
+            components.add(rib)
         }
-        return tris
+        return unionAll(components)
+    }
+
+    /**
+     * Fuses the touching sub-solids of a parametric generator into one closed shell, so the
+     * part has no internal faces and its STL is watertight.
+     */
+    private fun unionAll(components: List<List<RawTriangle>>): List<RawTriangle> {
+        var merged = emptyList<CsgEngine.TaggedTriangle>()
+        for (c in components) {
+            merged = CsgEngine.union(merged, c.map { CsgEngine.TaggedTriangle(it, 0) })
+        }
+        return merged.map { it.tri }
     }
 
     private fun buildProjectBox(spec: PartGeometry.ProjectBox): List<RawTriangle> {
-        val tris = ArrayList<RawTriangle>(96)
+        val parts = ArrayList<List<RawTriangle>>(9)
         val hw = spec.widthMm / 2f
         val hd = spec.depthMm / 2f
         val w = spec.wallThicknessMm.coerceIn(1.5f, min(hw, hd) * 0.4f)
         val floor = spec.floorThicknessMm.coerceIn(1.5f, spec.heightMm * 0.4f)
         val h = spec.heightMm
 
-        tris.addAll(buildBox(-hw, hw, -hd, hd, 0f, floor))
-        tris.addAll(buildBox(-hw, hw, -hd, -hd + w, floor, h))
-        tris.addAll(buildBox(-hw, hw, hd - w, hd, floor, h))
-        tris.addAll(buildBox(-hw, -hw + w, -hd + w, hd - w, floor, h))
-        tris.addAll(buildBox(hw - w, hw, -hd + w, hd - w, floor, h))
+        parts.add(buildBox(-hw, hw, -hd, hd, 0f, floor))
+        parts.add(buildBox(-hw, hw, -hd, -hd + w, floor, h))
+        parts.add(buildBox(-hw, hw, hd - w, hd, floor, h))
+        parts.add(buildBox(-hw, -hw + w, -hd + w, hd - w, floor, h))
+        parts.add(buildBox(hw - w, hw, -hd + w, hd - w, floor, h))
 
         val bossSize = (w * 1.4f).coerceAtMost(min(hw, hd) * 0.25f)
         val bossHeight = (floor + (h - floor) * 0.42f).coerceAtMost(h - 2f)
         if (bossHeight > floor + 2f) {
             val ix = hw - w
             val iy = hd - w
-            tris.addAll(buildBox(-ix, -ix + bossSize, -iy, -iy + bossSize, floor, bossHeight))
-            tris.addAll(buildBox(ix - bossSize, ix, -iy, -iy + bossSize, floor, bossHeight))
-            tris.addAll(buildBox(-ix, -ix + bossSize, iy - bossSize, iy, floor, bossHeight))
-            tris.addAll(buildBox(ix - bossSize, ix, iy - bossSize, iy, floor, bossHeight))
+            parts.add(buildBox(-ix, -ix + bossSize, -iy, -iy + bossSize, floor, bossHeight))
+            parts.add(buildBox(ix - bossSize, ix, -iy, -iy + bossSize, floor, bossHeight))
+            parts.add(buildBox(-ix, -ix + bossSize, iy - bossSize, iy, floor, bossHeight))
+            parts.add(buildBox(ix - bossSize, ix, iy - bossSize, iy, floor, bossHeight))
         }
-        return tris
+        return unionAll(parts)
     }
 
     private fun buildPipeAdapter(spec: PartGeometry.PipeAdapter): List<RawTriangle> {
@@ -433,7 +466,7 @@ object GeometryEngine {
             val r0 = Vec3(x1, cy + radius * cos(a0), cz + radius * sin(a0))
             val r1 = Vec3(x1, cy + radius * cos(a1), cz + radius * sin(a1))
 
-            addQuad(tris, l0, r0, r1, l1)
+            addQuad(tris, l0, l1, r1, r0)
             tris.add(RawTriangle(cRight, r0, r1))
             tris.add(RawTriangle(cLeft, l1, l0))
         }
