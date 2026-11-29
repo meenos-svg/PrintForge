@@ -1,5 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +59,44 @@ fun ParameterSliderRow(
     accentColor: Color = HotendOrange,
     testTagName: String = ""
 ) {
+    var editing by remember { mutableStateOf(false) }
+    if (editing) {
+        var text by remember {
+            mutableStateOf(if (value % 1f == 0f) value.toInt().toString() else String.format(java.util.Locale.US, "%.2f", value))
+        }
+        val parsed = text.replace(',', '.').toFloatOrNull()
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(label) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = String.format(java.util.Locale.US, "Allowed: %s – %s", trimNum(valueRange.start), trimNum(valueRange.endInclusive)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = parsed != null,
+                    onClick = {
+                        parsed?.let { onValueChange(it.coerceIn(valueRange.start, valueRange.endInclusive)) }
+                        editing = false
+                    }
+                ) { Text("Set") }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } }
+        )
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -59,10 +108,14 @@ fun ParameterSliderRow(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            // Tap the value to type an exact number (clamped to the slider's range).
             Surface(
                 color = ForgeSurfaceHighest,
                 shape = RoundedCornerShape(6.dp),
-                modifier = Modifier.border(1.dp, ForgeOutline, RoundedCornerShape(6.dp))
+                modifier = Modifier
+                    .border(1.dp, ForgeOutline, RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { editing = true }
             ) {
                 Text(
                     text = valueLabel,
@@ -91,6 +144,9 @@ fun ParameterSliderRow(
         )
     }
 }
+
+private fun trimNum(v: Float): String =
+    if (v % 1f == 0f) v.toInt().toString() else String.format(java.util.Locale.US, "%.2f", v)
 
 @Composable
 fun ThermalArcGauge(

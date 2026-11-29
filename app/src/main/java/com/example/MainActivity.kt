@@ -93,6 +93,16 @@ fun PrintForgeStudioApp(
         contract = ActivityResultContracts.CreateDocument("model/stl")
     ) { uri -> if (uri != null) viewModel.writeExport(uri, ExportKind.STL) }
 
+    // Files made elsewhere: STL models and G-code sliced in another app. "*/*" because phones
+    // rarely know the STL/G-code MIME types.
+    val stlImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importStl(uri) }
+
+    val gcodeFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.sendGcodeFile(uri) }
+
     val gcodeExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/x-gcode")
     ) { uri -> if (uri != null) viewModel.writeExport(uri, ExportKind.GCODE) }
@@ -166,7 +176,8 @@ fun PrintForgeStudioApp(
                         } else {
                             stlExportLauncher.launch(name)
                         }
-                    }
+                    },
+                    onImportStlClick = { stlImportLauncher.launch(arrayOf("*/*")) }
                 )
                 StudioTab.SLICE -> SliceTabScreen(
                     state = state,
@@ -177,7 +188,8 @@ fun PrintForgeStudioApp(
                 )
                 StudioTab.PRINTER -> PrinterTabScreen(
                     state = state,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onSendGcodeFileClick = { gcodeFileLauncher.launch(arrayOf("*/*")) }
                 )
             }
         }

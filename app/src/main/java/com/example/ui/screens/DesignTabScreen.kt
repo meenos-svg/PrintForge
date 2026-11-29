@@ -79,6 +79,10 @@ import com.example.model.DesignDrawerMode
 import com.example.model.ParametricKind
 import com.example.model.PartGeometry
 import com.example.model.PrimitiveKind
+import com.example.model.PartTilt
+import androidx.compose.material.icons.rounded.Circle
+import androidx.compose.material.icons.rounded.ChangeHistory
+import androidx.compose.material.icons.rounded.UploadFile
 import com.example.model.ScenePart
 import com.example.ui.components.ParameterSliderRow
 import com.example.ui.theme.AmberWarn
@@ -105,7 +109,8 @@ fun DesignTabScreen(
     state: StudioUiState,
     viewModel: StudioViewModel,
     onExportStlClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onImportStlClick: () -> Unit = {}
 ) {
     Column(
         modifier = modifier
@@ -158,6 +163,23 @@ fun DesignTabScreen(
                         )
                     }
                 }
+
+                // Open an STL made by someone else (Printables, Thingiverse, a CAD app, ...)
+                OutlinedButton(
+                    onClick = onImportStlClick,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("import_stl_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(text = "Open", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Button(
                     onClick = onExportStlClick,
@@ -296,7 +318,7 @@ private fun DesignToolDrawer(
                 ) {
                     when (state.drawerMode) {
                         DesignDrawerMode.PARAMETRIC -> ParametricSection(state, viewModel)
-                        DesignDrawerMode.PRIMITIVES -> PrimitivesSection(state, viewModel)
+                        DesignDrawerMode.PRIMITIVES -> PrimitivesSection(state, viewModel, onImportStlClick)
                         DesignDrawerMode.AI_GENERATOR -> AiPartGeneratorSection(state, viewModel)
                     }
                 }
@@ -536,7 +558,8 @@ private fun ParametricSection(
 @Composable
 private fun PrimitivesSection(
     state: StudioUiState,
-    viewModel: StudioViewModel
+    viewModel: StudioViewModel,
+    onImportStlClick: () -> Unit
 ) {
     // Solid / Hole CSG Boolean Mode Toggle + Hole Guides visibility
     Row(
@@ -610,6 +633,40 @@ private fun PrimitivesSection(
             onClick = { viewModel.addPrimitive(PrimitiveKind.HEX) }
         )
     }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        PrimitiveSpawnButton(
+            label = "Sphere",
+            icon = Icons.Rounded.Circle,
+            isHole = state.pendingPrimitiveMode == BooleanMode.HOLE,
+            testTagName = "add_primitive_sphere",
+            modifier = Modifier.weight(1f),
+            onClick = { viewModel.addPrimitive(PrimitiveKind.SPHERE) }
+        )
+        PrimitiveSpawnButton(
+            label = "Cone",
+            icon = Icons.Rounded.ChangeHistory,
+            isHole = state.pendingPrimitiveMode == BooleanMode.HOLE,
+            testTagName = "add_primitive_cone",
+            modifier = Modifier.weight(1f),
+            onClick = { viewModel.addPrimitive(PrimitiveKind.CONE) }
+        )
+        PrimitiveSpawnButton(
+            label = "STL file",
+            icon = Icons.Rounded.UploadFile,
+            isHole = false,
+            testTagName = "add_stl_file",
+            modifier = Modifier.weight(1f),
+            onClick = onImportStlClick
+        )
+    }
+    Text(
+        text = "Tip: tap any value to type an exact size. Lay a cylinder Sideways and set it to Hole for a horizontal bore.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 
     // Active Parts Layer Strip
     if (state.parts.isNotEmpty()) {
@@ -713,6 +770,26 @@ private fun PrimitivesSection(
                 onValueChange = { v -> viewModel.updateSelectedPartTransform(rotationZDeg = (v / 5f).roundToInt() * 5f) }
             )
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PartTilt.entries.forEach { t ->
+                    FilterChip(
+                        selected = sel.tilt == t,
+                        onClick = { viewModel.updateSelectedPartTransform(tilt = t) },
+                        label = { Text(t.label, style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = HotendOrangeContainer,
+                            selectedLabelColor = HotendOrange
+                        ),
+                        modifier = Modifier.testTag("tilt_${t.name.lowercase()}")
+                    )
+                }
+            }
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -739,21 +816,24 @@ private fun PrimitivesSection(
             when (val g = sel.geometry) {
                 is PartGeometry.PrimitiveBox -> {
                     ParameterSliderRow(
-                        label = "Box Width / Depth",
+                        label = "Box Width (X)",
                         value = g.widthMm,
-                        valueRange = 8f..150f,
-                        valueLabel = "${g.widthMm.toInt()} mm",
-                        onValueChange = { v ->
-                            viewModel.updateSelectedPrimitiveGeometry {
-                                g.copy(widthMm = v, depthMm = v)
-                            }
-                        }
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.widthMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(widthMm = v) } }
+                    )
+                    ParameterSliderRow(
+                        label = "Box Depth (Y)",
+                        value = g.depthMm,
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.depthMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(depthMm = v) } }
                     )
                     ParameterSliderRow(
                         label = "Box Height",
                         value = g.heightMm,
-                        valueRange = 4f..160f,
-                        valueLabel = "${g.heightMm.toInt()} mm",
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.heightMm),
                         onValueChange = { v ->
                             viewModel.updateSelectedPrimitiveGeometry { g.copy(heightMm = v) }
                         }
@@ -763,8 +843,8 @@ private fun PrimitivesSection(
                     ParameterSliderRow(
                         label = "Cylinder Diameter",
                         value = g.diameterMm,
-                        valueRange = 6f..140f,
-                        valueLabel = "${g.diameterMm.toInt()} mm",
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.diameterMm),
                         onValueChange = { v ->
                             viewModel.updateSelectedPrimitiveGeometry { g.copy(diameterMm = v) }
                         }
@@ -772,8 +852,8 @@ private fun PrimitivesSection(
                     ParameterSliderRow(
                         label = "Cylinder Height",
                         value = g.heightMm,
-                        valueRange = 4f..160f,
-                        valueLabel = "${g.heightMm.toInt()} mm",
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.heightMm),
                         onValueChange = { v ->
                             viewModel.updateSelectedPrimitiveGeometry { g.copy(heightMm = v) }
                         }
@@ -799,11 +879,87 @@ private fun PrimitivesSection(
                         }
                     )
                 }
+                is PartGeometry.PrimitiveSphere -> {
+                    ParameterSliderRow(
+                        label = "Sphere Diameter",
+                        value = g.diameterMm,
+                        valueRange = 2f..200f,
+                        valueLabel = mm(g.diameterMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(diameterMm = v) } }
+                    )
+                }
+                is PartGeometry.PrimitiveCone -> {
+                    ParameterSliderRow(
+                        label = "Bottom Diameter",
+                        value = g.bottomDiameterMm,
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.bottomDiameterMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(bottomDiameterMm = v) } }
+                    )
+                    ParameterSliderRow(
+                        label = "Top Diameter (0 = point)",
+                        value = g.topDiameterMm,
+                        valueRange = 0f..220f,
+                        valueLabel = mm(g.topDiameterMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(topDiameterMm = v) } }
+                    )
+                    ParameterSliderRow(
+                        label = "Cone Height",
+                        value = g.heightMm,
+                        valueRange = 1f..220f,
+                        valueLabel = mm(g.heightMm),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(heightMm = v) } }
+                    )
+                }
+                is PartGeometry.ImportedMesh -> {
+                    val k = g.scalePercent / 100f
+                    Text(
+                        text = String.format(
+                            Locale.US, "%s • %,d triangles • %.1f × %.1f × %.1f mm",
+                            g.fileName, g.mesh.triangleCount, g.mesh.sizeX * k, g.mesh.sizeY * k, g.mesh.sizeZ * k
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ParameterSliderRow(
+                        label = "Scale",
+                        value = g.scalePercent,
+                        valueRange = 1f..3000f,
+                        valueLabel = String.format(Locale.US, "%.0f %%", g.scalePercent),
+                        onValueChange = { v -> viewModel.updateSelectedPrimitiveGeometry { g.copy(scalePercent = v) } }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.updateSelectedPrimitiveGeometry { g.copy(scalePercent = 2540f) } },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Inches → mm", style = MaterialTheme.typography.labelMedium) }
+                        OutlinedButton(
+                            onClick = {
+                                val largest = maxOf(g.mesh.sizeX, g.mesh.sizeY, g.mesh.sizeZ).coerceAtLeast(0.01f)
+                                viewModel.updateSelectedPrimitiveGeometry { g.copy(scalePercent = (200f / largest * 100f).coerceAtMost(100_000f)) }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Fit to bed", style = MaterialTheme.typography.labelMedium) }
+                        OutlinedButton(
+                            onClick = { viewModel.updateSelectedPrimitiveGeometry { g.copy(scalePercent = 100f) } },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("100 %", style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
                 else -> Unit
             }
         }
     }
 }
+
+private fun mm(v: Float): String =
+    if (v % 1f == 0f || v >= 20f) "${v.roundToInt()} mm" else String.format(Locale.US, "%.1f mm", v)
 
 @Composable
 private fun PrimitiveSpawnButton(

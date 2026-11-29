@@ -184,10 +184,11 @@ fun BuildPlate3DViewport(
             val rimLight = Vec3(-0.65f, 0.50f, 0.35f).normalized()
             val viewDirWorld = Vec3(sinY * cosP, cosY * cosP, sinP).normalized()
 
+            // previewTriangles is a simplified copy for very detailed imports, so drawing stays smooth.
             val renderTriangles = if (showHoleGuides && mesh.holeGuideTriangles.isNotEmpty()) {
-                mesh.triangles + mesh.holeGuideTriangles
+                mesh.previewTriangles + mesh.holeGuideTriangles
             } else {
-                mesh.triangles
+                mesh.previewTriangles
             }
 
             val projectedList = ArrayList<ProjectedTri>(renderTriangles.size)

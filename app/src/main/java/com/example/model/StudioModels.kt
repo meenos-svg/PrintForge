@@ -27,7 +27,9 @@ enum class ParametricKind(val label: String) {
 enum class PrimitiveKind(val label: String) {
     BOX("Box"),
     CYLINDER("Cylinder"),
-    HEX("Hex")
+    HEX("Hex"),
+    SPHERE("Sphere"),
+    CONE("Cone")
 }
 
 enum class BooleanMode(val label: String) {
@@ -120,6 +122,38 @@ sealed interface PartGeometry {
         val acrossFlatsMm: Float = 38f,
         val heightMm: Float = 24f
     ) : PartGeometry
+
+    data class PrimitiveSphere(
+        val diameterMm: Float = 30f
+    ) : PartGeometry
+
+    data class PrimitiveCone(
+        val bottomDiameterMm: Float = 36f,
+        val topDiameterMm: Float = 0f,
+        val heightMm: Float = 36f
+    ) : PartGeometry
+
+    /** A model loaded from an STL file, scaled uniformly by [scalePercent]. */
+    data class ImportedMesh(
+        val fileName: String,
+        val mesh: MeshData,
+        val scalePercent: Float = 100f
+    ) : PartGeometry
+}
+
+/** Which way a part stands on the bed. Sideways turns e.g. a cylinder into a horizontal hole. */
+enum class PartTilt(val label: String) {
+    UPRIGHT("Upright"),
+    SIDEWAYS_X("Sideways X"),
+    SIDEWAYS_Y("Sideways Y")
+}
+
+/**
+ * Triangles of an imported STL, 9 floats per triangle (x,y,z × 3), already centred on X/Y and
+ * sitting on Z = 0. Compared by identity so big meshes aren't deep-compared on every UI update.
+ */
+class MeshData(val vertices: FloatArray, val sizeX: Float, val sizeY: Float, val sizeZ: Float) {
+    val triangleCount: Int get() = vertices.size / 9
 }
 
 data class ScenePart(
@@ -131,6 +165,7 @@ data class ScenePart(
     val offsetY: Float = 0f,
     val offsetZ: Float = 0f,
     val rotationZDeg: Float = 0f,
+    val tilt: PartTilt = PartTilt.UPRIGHT,
     val tintHex: Long = 0xFFFF6B2B
 )
 
@@ -191,7 +226,10 @@ data class BuiltSceneMesh(
     val solidVolumeCm3: Double,
     val triangleCount: Int,
     val csgApplied: Boolean = false,
-    val manifold: ManifoldReport = ManifoldReport()
+    val manifold: ManifoldReport = ManifoldReport(),
+    /** Lighter mesh for the on-screen viewport when the real one is very detailed. */
+    val previewTriangles: List<Triangle3D> = triangles,
+    val warnings: List<String> = emptyList()
 )
 
 data class SliceSettings(

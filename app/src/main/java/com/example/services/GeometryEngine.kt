@@ -7,6 +7,7 @@ import com.example.model.BoundingBox3D
 import com.example.model.BuiltSceneMesh
 import com.example.model.ManifoldReport
 import com.example.model.PartGeometry
+import com.example.model.PartTilt
 import com.example.model.ScenePart
 import com.example.model.Triangle3D
 import com.example.model.Vec3
@@ -42,9 +43,14 @@ object GeometryEngine {
         val holeMeshes = ArrayList<Pair<ScenePart, List<RawTriangle>>>(holeParts.size)
         val holeGuideTris = ArrayList<Triangle3D>()
 
+        val warnings = ArrayList<String>()
         for (holePart in holeParts) {
             val worldRaw = buildTransformedRaw(holePart)
-            holeMeshes.add(holePart to worldRaw)
+            if (worldRaw.size > CSG_TRIANGLE_LIMIT) {
+                warnings.add("'${holePart.name}' is too detailed to use as a hole (${worldRaw.size} triangles) and was skipped.")
+            } else {
+                holeMeshes.add(holePart to worldRaw)
+            }
             val holeColor = Color(0xFFF43F5E)
             for (raw in worldRaw) {
                 val n = (raw.v1 - raw.v0).cross(raw.v2 - raw.v0).normalized()
@@ -80,6 +86,21 @@ object GeometryEngine {
 
         for ((partIndex, solidPart) in solidParts.withIndex()) {
             var currentTris = buildTransformedRaw(solidPart)
+
+            // Very detailed imported models are kept as-is: BSP CSG on them would take far too
+            // long (or run out of memory) on a phone.
+            if (currentTris.size > CSG_TRIANGLE_LIMIT) {
+                val hitsHole = holeMeshes.any { (_, h) -> CsgEngine.boundsOverlap(currentTris, h) }
+                val hitsSolid = solidGroups.any { CsgEngine.boundsOverlap(it.map { t -> t.tri }, currentTris) }
+                if (hitsHole || hitsSolid) {
+                    warnings.add(
+                        "'${solidPart.name}' has ${currentTris.size} triangles, too many to cut holes or merge on a phone; " +
+                            "holes/overlaps on it are ignored."
+                    )
+                }
+                solidGroups.add(currentTris.map { CsgEngine.TaggedTriangle(it, partIndex) })
+                continue
+            }
 
             // Built-in parametric screw bores for L-Bracket via real CSG subtraction
             if (solidPart.geometry is PartGeometry.LBracket && solidPart.geometry.screwHoleDiameterMm >= 2.0f) {
@@ -160,8 +181,59 @@ object GeometryEngine {
             solidVolumeCm3 = (totalSignedVolMm3 / 1000.0).coerceAtLeast(if (finalTriangles.isEmpty()) 0.0 else 0.1),
             triangleCount = finalTriangles.size,
             csgApplied = csgWasApplied,
-            manifold = manifoldReport
+            manifold = manifoldReport,
+            previewTriangles = if (finalTriangles.size > PREVIEW_TRIANGLE_LIMIT) decimateForPreview(finalTriangles) else finalTriangles,
+            warnings = warnings
         )
+    }
+
+    /** Max triangles in one part for CSG (holes / merging). Above this the part is used as-is. */
+    const val CSG_TRIANGLE_LIMIT = 12_000
+
+    /** Above this many triangles the viewport draws a simplified copy. */
+    const val PREVIEW_TRIANGLE_LIMIT = 15_000
+
+    /**
+     * Vertex-clustering simplification for display only: snaps vertices to a grid sized so the
+     * result lands near [PREVIEW_TRIANGLE_LIMIT] triangles, then drops collapsed triangles.
+     * The slicer and STL export always use the full-detail mesh.
+     */
+    internal fun decimateForPreview(tris: List<Triangle3D>): List<Triangle3D> {
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+        for (t in tris) for (v in arrayOf(t.v0, t.v1, t.v2)) {
+            minX = min(minX, v.x); maxX = max(maxX, v.x)
+            minY = min(minY, v.y); maxY = max(maxY, v.y)
+            minZ = min(minZ, v.z); maxZ = max(maxZ, v.z)
+        }
+        val extent = max(maxX - minX, max(maxY - minY, maxZ - minZ)).coerceAtLeast(1f)
+        var cell = extent / 96f
+        var out: List<Triangle3D> = tris
+        repeat(4) {
+            val snapped = HashMap<Long, Vec3>()
+            fun snap(v: Vec3): Pair<Long, Vec3> {
+                val ix = ((v.x - minX) / cell).toLong()
+                val iy = ((v.y - minY) / cell).toLong()
+                val iz = ((v.z - minZ) / cell).toLong()
+                val key = (ix shl 42) or (iy shl 21) or iz
+                return key to snapped.getOrPut(key) {
+                    Vec3(minX + (ix + 0.5f) * cell, minY + (iy + 0.5f) * cell, minZ + (iz + 0.5f) * cell)
+                }
+            }
+            val seen = HashSet<Triple<Long, Long, Long>>()
+            val result = ArrayList<Triangle3D>()
+            for (t in tris) {
+                val (k0, a) = snap(t.v0); val (k1, b) = snap(t.v1); val (k2, c) = snap(t.v2)
+                if (k0 == k1 || k1 == k2 || k0 == k2) continue
+                val sorted = listOf(k0, k1, k2).sorted()
+                if (!seen.add(Triple(sorted[0], sorted[1], sorted[2]))) continue
+                result.add(t.copy(v0 = a, v1 = b, v2 = c))
+            }
+            out = result
+            if (result.size <= PREVIEW_TRIANGLE_LIMIT * 1.3f) return out
+            cell *= 1.5f
+        }
+        return out
     }
 
     private fun signedTetraVolume(v0: Vec3, v1: Vec3, v2: Vec3): Double {
@@ -176,16 +248,63 @@ object GeometryEngine {
 
     private fun buildTransformedRaw(part: ScenePart): List<RawTriangle> {
         val local = generateLocalTriangles(part.geometry)
-        val rad = (part.rotationZDeg * PI / 180.0).toFloat()
-        val cosR = cos(rad)
-        val sinR = sin(rad)
-        return local.map { raw ->
-            RawTriangle(
-                v0 = transform(raw.v0, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ),
-                v1 = transform(raw.v1, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ),
-                v2 = transform(raw.v2, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ)
-            )
+        val place = Placement(part, local)
+        return local.map { place.apply(it) }
+    }
+
+    /**
+     * Local part space → world: optional sideways tilt (re-centred on X/Y and set back on the
+     * bed), then the Z rotation and the X/Y/Z offsets. Built from the part body so extra local
+     * meshes (e.g. the L-bracket screw cutters) move exactly with it.
+     */
+    private class Placement(part: ScenePart, body: List<RawTriangle>) {
+        private val tilt = part.tilt
+        private val cosR: Float
+        private val sinR: Float
+        private val ox = part.offsetX
+        private val oy = part.offsetY
+        private val oz = part.offsetZ
+        private var sx = 0f
+        private var sy = 0f
+        private var sz = 0f
+
+        init {
+            val rad = (part.rotationZDeg * PI / 180.0).toFloat()
+            cosR = cos(rad)
+            sinR = sin(rad)
+            if (tilt != PartTilt.UPRIGHT && body.isNotEmpty()) {
+                var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+                var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                var minZ = Float.MAX_VALUE
+                for (t in body) for (v in arrayOf(t.v0, t.v1, t.v2)) {
+                    val p = tilted(v)
+                    minX = min(minX, p.x); maxX = max(maxX, p.x)
+                    minY = min(minY, p.y); maxY = max(maxY, p.y)
+                    minZ = min(minZ, p.z)
+                }
+                sx = -(minX + maxX) / 2f
+                sy = -(minY + maxY) / 2f
+                sz = -minZ
+            }
         }
+
+        // 90° rotations (proper rotations, so triangle winding stays outward-facing).
+        private fun tilted(v: Vec3): Vec3 = when (tilt) {
+            PartTilt.UPRIGHT -> v
+            PartTilt.SIDEWAYS_X -> Vec3(v.x, -v.z, v.y)
+            PartTilt.SIDEWAYS_Y -> Vec3(v.z, v.y, -v.x)
+        }
+
+        fun apply(v: Vec3): Vec3 {
+            val t = tilted(v)
+            val x = t.x + sx
+            val y = t.y + sy
+            val rx = x * cosR - y * sinR
+            val ry = x * sinR + y * cosR
+            return Vec3(rx + ox, ry + oy, t.z + sz + oz)
+        }
+
+        fun apply(t: RawTriangle) = RawTriangle(apply(t.v0), apply(t.v1), apply(t.v2))
     }
 
     /**
@@ -197,10 +316,6 @@ object GeometryEngine {
         val t = spec.thicknessMm.coerceIn(2f, min(spec.legAMm, spec.legBMm) * 0.45f)
         val r = (spec.screwHoleDiameterMm / 2f).coerceIn(1.2f, spec.widthMm * 0.34f)
         val halfX = spec.legAMm / 2f
-        val rad = (part.rotationZDeg * PI / 180.0).toFloat()
-        val cosR = cos(rad)
-        val sinR = sin(rad)
-
         // Hole 1: Vertical bore through horizontal base leg near its outer end
         val baseHoleX = (halfX - max(r * 2.2f, spec.legAMm * 0.24f)).coerceAtLeast(-halfX + t + r + 2f)
         val baseCutterLocal = buildPrismZ(
@@ -223,21 +338,10 @@ object GeometryEngine {
             segments = 14
         )
 
-        fun toWorld(tris: List<RawTriangle>): List<RawTriangle> = tris.map {
-            RawTriangle(
-                transform(it.v0, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ),
-                transform(it.v1, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ),
-                transform(it.v2, cosR, sinR, part.offsetX, part.offsetY, part.offsetZ)
-            )
-        }
+        val place = Placement(part, generateLocalTriangles(part.geometry))
+        fun toWorld(tris: List<RawTriangle>): List<RawTriangle> = tris.map { place.apply(it) }
 
         return listOf(toWorld(baseCutterLocal), toWorld(uprightCutterLocal))
-    }
-
-    private fun transform(v: Vec3, cosR: Float, sinR: Float, ox: Float, oy: Float, oz: Float): Vec3 {
-        val rx = v.x * cosR - v.y * sinR
-        val ry = v.x * sinR + v.y * cosR
-        return Vec3(rx + ox, ry + oy, v.z + oz)
     }
 
     private fun generateLocalTriangles(geometry: PartGeometry): List<RawTriangle> = when (geometry) {
@@ -269,6 +373,25 @@ object GeometryEngine {
             z1 = geometry.heightMm,
             segments = 20
         )
+        is PartGeometry.PrimitiveSphere -> buildSphere(geometry.diameterMm / 2f)
+        is PartGeometry.PrimitiveCone -> buildFrustum(
+            rBottom = geometry.bottomDiameterMm / 2f,
+            rTop = geometry.topDiameterMm / 2f,
+            height = geometry.heightMm,
+            segments = 32
+        )
+        is PartGeometry.ImportedMesh -> {
+            val k = geometry.scalePercent / 100f
+            val v = geometry.mesh.vertices
+            List(v.size / 9) { i ->
+                val o = i * 9
+                RawTriangle(
+                    Vec3(v[o] * k, v[o + 1] * k, v[o + 2] * k),
+                    Vec3(v[o + 3] * k, v[o + 4] * k, v[o + 5] * k),
+                    Vec3(v[o + 6] * k, v[o + 7] * k, v[o + 8] * k)
+                )
+            }
+        }
         is PartGeometry.PrimitiveHex -> buildPrismZ(
             cx = 0f,
             cy = 0f,
@@ -417,6 +540,55 @@ object GeometryEngine {
             addQuad(tris, ib1, ib0, it0, it1)
             if (capTop) addQuad(tris, ot0, ot1, it1, it0)
             if (capBottom) addQuad(tris, ob1, ob0, ib0, ib1)
+        }
+        return tris
+    }
+
+    /** UV sphere resting on the bed (centre at z = r), outward winding. */
+    private fun buildSphere(r: Float, segments: Int = 28, rings: Int = 16): List<RawTriangle> {
+        val radius = r.coerceAtLeast(0.5f)
+        fun pt(ring: Int, seg: Int): Vec3 {
+            val phi = PI * ring / rings // 0 = top pole
+            val theta = 2 * PI * seg / segments
+            return Vec3(
+                (radius * sin(phi) * cos(theta)).toFloat(),
+                (radius * sin(phi) * sin(theta)).toFloat(),
+                (radius + radius * cos(phi)).toFloat()
+            )
+        }
+        val tris = ArrayList<RawTriangle>(segments * rings * 2)
+        for (ring in 0 until rings) for (seg in 0 until segments) {
+            val a = pt(ring, seg); val b = pt(ring + 1, seg)
+            val c = pt(ring + 1, seg + 1); val d = pt(ring, seg + 1)
+            if (ring != 0) tris.add(RawTriangle(a, b, d))
+            if (ring != rings - 1) tris.add(RawTriangle(b, c, d))
+        }
+        return tris
+    }
+
+    /** Cone or truncated cone standing on the bed; a top radius of 0 makes a point. */
+    private fun buildFrustum(rBottom: Float, rTop: Float, height: Float, segments: Int): List<RawTriangle> {
+        val rb = rBottom.coerceAtLeast(0.5f)
+        val rt = rTop.coerceAtLeast(0f)
+        val h = height.coerceAtLeast(0.5f)
+        val tris = ArrayList<RawTriangle>(segments * 4)
+        val cBottom = Vec3(0f, 0f, 0f)
+        val cTop = Vec3(0f, 0f, h)
+        for (i in 0 until segments) {
+            val a0 = 2 * PI * i / segments
+            val a1 = 2 * PI * (i + 1) / segments
+            val b0 = Vec3((rb * cos(a0)).toFloat(), (rb * sin(a0)).toFloat(), 0f)
+            val b1 = Vec3((rb * cos(a1)).toFloat(), (rb * sin(a1)).toFloat(), 0f)
+            tris.add(RawTriangle(cBottom, b1, b0))
+            if (rt < 0.05f) {
+                tris.add(RawTriangle(b0, b1, cTop))
+            } else {
+                val t0 = Vec3((rt * cos(a0)).toFloat(), (rt * sin(a0)).toFloat(), h)
+                val t1 = Vec3((rt * cos(a1)).toFloat(), (rt * sin(a1)).toFloat(), h)
+                tris.add(RawTriangle(b0, b1, t1))
+                tris.add(RawTriangle(b0, t1, t0))
+                tris.add(RawTriangle(cTop, t0, t1))
+            }
         }
         return tris
     }

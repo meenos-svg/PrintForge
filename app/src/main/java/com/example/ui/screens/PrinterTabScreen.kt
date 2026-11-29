@@ -90,7 +90,8 @@ import java.util.Locale
 fun PrinterTabScreen(
     state: StudioUiState,
     viewModel: StudioViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSendGcodeFileClick: () -> Unit = {}
 ) {
     val cfg = state.printerConfig
     val tel = state.telemetry
@@ -340,7 +341,7 @@ fun PrinterTabScreen(
                     )
                 } else {
                     Text(
-                        text = "Generate G-Code in the Slice tab before sending to your printer.",
+                        text = "Generate G-Code in the Slice tab, or print a .gcode file from your phone below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -391,6 +392,18 @@ fun PrinterTabScreen(
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
+                }
+
+                // G-code sliced in another app (OrcaSlicer, Orca-Flashforge, ...)
+                OutlinedButton(
+                    onClick = onSendGcodeFileClick,
+                    enabled = tel.isConnected && !state.isSendingJob,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("send_gcode_file_button")
+                ) {
+                    Text("Print a .gcode file from this phone", style = MaterialTheme.typography.labelMedium)
                 }
 
                 tel.lastUploadedFile?.let { file ->
