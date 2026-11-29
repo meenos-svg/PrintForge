@@ -294,6 +294,23 @@ data class PrinterTelemetry(
     val logs: List<ConsoleEntry> = emptyList()
 )
 
+/** Where AI part generation runs. */
+enum class AiProvider(val label: String) {
+    BUILT_IN("Built-in"),
+    GEMINI_KEY("My Gemini key"),
+    OPENAI_COMPATIBLE("OpenAI-compatible")
+}
+
+/** User-supplied AI settings. Keys are stored only on this device (excluded from backups). */
+data class AiSettings(
+    val provider: AiProvider = AiProvider.BUILT_IN,
+    val geminiApiKey: String = "",
+    val geminiModel: String = "gemini-3.8-flash",
+    val openAiBaseUrl: String = "https://api.openai.com/v1",
+    val openAiApiKey: String = "",
+    val openAiModel: String = ""
+)
+
 data class AiPartResult(
     val title: String,
     val description: String,

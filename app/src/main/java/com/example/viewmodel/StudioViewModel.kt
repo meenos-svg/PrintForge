@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.StudioPreferences
 import com.example.model.AiPartResult
+import com.example.model.AiProvider
+import com.example.model.AiSettings
 import com.example.model.BooleanMode
 import com.example.model.BuiltSceneMesh
 import com.example.model.ConsoleEntry
@@ -26,6 +28,8 @@ import com.example.model.SliceSettings
 import com.example.model.StudioTab
 import com.example.services.AiPartRepository
 import com.example.services.FirebaseAiPartRepository
+import com.example.services.GeminiApiKeyPartRepository
+import com.example.services.OpenAiCompatiblePartRepository
 import com.example.services.GeometryEngine
 import com.example.network.FlashForgeHttpClient
 import com.example.network.PrinterActionResult
@@ -75,6 +79,7 @@ data class StudioUiState(
     val isAiGenerating: Boolean = false,
     val aiLastResult: AiPartResult? = null,
     val aiError: String? = null,
+    val aiSettings: AiSettings = AiSettings(),
     // Slice Tab
     val sliceSettings: SliceSettings = SliceSettings(),
     val isSlicing: Boolean = false,
@@ -114,7 +119,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val preferences = StudioPreferences(application.applicationContext)
     private val slicerService: SlicerEngine = AdventurerSlicer()
     private val printerService: PrinterClient = FlashForgeHttpClient()
-    private val aiRepository: AiPartRepository = FirebaseAiPartRepository()
+    private val builtInAi: AiPartRepository = FirebaseAiPartRepository()
 
     private val _uiState = MutableStateFlow(
         StudioUiState(selectedPartId = "starter-l-bracket")
@@ -131,6 +136,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val savedPrinter = preferences.printerConfigFlow.first()
             val savedSlice = preferences.sliceSettingsFlow.first()
+            val savedAi = preferences.aiSettingsFlow.first()
+            _uiState.update { it.copy(aiSettings = savedAi) }
             _uiState.update {
                 it.copy(
                     printerConfig = savedPrinter,
@@ -451,6 +458,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- AI Part Generator (Firebase AI Logic) ---
 
+    fun updateAiSettings(transform: (AiSettings) -> AiSettings) {
+        val next = transform(_uiState.value.aiSettings)
+        _uiState.update { it.copy(aiSettings = next, aiError = null) }
+        viewModelScope.launch { preferences.saveAiSettings(next) }
+    }
+
+    /** Picks the provider chosen under "AI source". */
+    private fun currentAiRepository(): AiPartRepository {
+        val s = _uiState.value.aiSettings
+        return when (s.provider) {
+            AiProvider.BUILT_IN -> builtInAi
+            AiProvider.GEMINI_KEY -> GeminiApiKeyPartRepository(s.geminiApiKey, s.geminiModel)
+            AiProvider.OPENAI_COMPATIBLE -> OpenAiCompatiblePartRepository(s.openAiBaseUrl, s.openAiApiKey, s.openAiModel)
+        }
+    }
+
     fun updateAiPrompt(prompt: String) {
         _uiState.update { it.copy(aiPrompt = prompt, aiError = null) }
     }
@@ -464,7 +487,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(aiPrompt = prompt, isAiGenerating = true, aiError = null) }
             try {
-                val generated = aiRepository.generatePartFromPrompt(prompt)
+                val generated = currentAiRepository().generatePartFromPrompt(prompt)
                 val mesh = withContext(Dispatchers.Default) {
                     GeometryEngine.buildSceneMesh(generated.generatedParts)
                 }

@@ -112,12 +112,7 @@ class FirebaseAiPartRepository : AiPartRepository {
                 temperature = 0.25f
             },
             systemInstruction = content {
-                text(
-                    "You are a 3D CAD parametric engineer designing parts for a 220x220x220mm FDM 3D printer build plate. " +
-                        "Convert natural language requests into accurate millimeter dimensions that fit comfortably inside the 220x220x220mm build volume. " +
-                        "Prefer l_bracket, project_box, pipe_adapter, or spacer_shim when they match the request; " +
-                        "combine primitive box, cylinder, and hex parts with SOLID/HOLE booleanMode for custom assemblies."
-                )
+                text(AiPartJson.SYSTEM_PROMPT)
             }
         )
     }
@@ -128,8 +123,8 @@ class FirebaseAiPartRepository : AiPartRepository {
             FirebaseApp.getInstance()
         } catch (e: IllegalStateException) {
             throw IllegalStateException(
-                "The AI part generator needs this app's Firebase setup, which is only included in builds made in AI Studio. " +
-                    "Parametric parts and primitives work without it."
+                "The built-in AI needs this app's Firebase setup, which is only included in builds made in AI Studio. " +
+                    "Add your own API key under 'AI source' to use the AI part generator in this build."
             )
         }
         return withTimeout(60_000L) {
@@ -138,29 +133,7 @@ class FirebaseAiPartRepository : AiPartRepository {
                 val jsonString = response.text
                     ?: throw IllegalStateException("Gemini returned an empty response.")
 
-                val json = JSONObject(jsonString)
-                val title = json.optString("partTitle", "AI CAD Part").ifBlank { "AI CAD Part" }
-                val summary = json.optString("summary", "Generated with Gemini via Firebase AI Logic.")
-                val partsArray = json.optJSONArray("parts")
-                    ?: throw IllegalStateException("Model response missing 'parts' array.")
-
-                val generatedParts = mutableListOf<ScenePart>()
-                for (i in 0 until partsArray.length()) {
-                    val item = partsArray.optJSONObject(i) ?: continue
-                    generatedParts.add(parseScenePart(item, i))
-                }
-
-                if (generatedParts.isEmpty()) {
-                    throw IllegalStateException("Model returned zero valid 3D parts.")
-                }
-
-                AiPartResult(
-                    title = title,
-                    description = summary,
-                    generatedParts = generatedParts,
-                    rawJson = json.toString(2),
-                    isPlaceholder = false
-                )
+                AiPartJson.parseResult(jsonString)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -169,8 +142,99 @@ class FirebaseAiPartRepository : AiPartRepository {
             }
         }
     }
+}
 
-    private fun parseScenePart(obj: JSONObject, index: Int): ScenePart {
+/** Prompt, schema and parsing shared by every AI provider (Firebase, your own Gemini key, OpenAI-compatible). */
+internal object AiPartJson {
+
+    const val SYSTEM_PROMPT =
+        "You are a 3D CAD parametric engineer designing parts for a 220x220x220mm FDM 3D printer build plate. " +
+            "Convert natural language requests into accurate millimeter dimensions that fit comfortably inside the 220x220x220mm build volume. " +
+            "Prefer l_bracket, project_box, pipe_adapter, or spacer_shim when they match the request; " +
+            "combine primitive box, cylinder, and hex parts with SOLID/HOLE booleanMode for custom assemblies."
+
+    private val numberFields = listOf(
+        "offsetX_mm" to "X position offset on 220mm bed (-90..90)",
+        "offsetY_mm" to "Y position offset on 220mm bed (-90..90)",
+        "offsetZ_mm" to "Z elevation offset above bed (0..160)",
+        "rotationZ_deg" to "Z-axis rotation in degrees",
+        "legA_mm" to "L-bracket horizontal leg length in mm (20..160)",
+        "legB_mm" to "L-bracket vertical leg height in mm (20..160)",
+        "width_mm" to "Part width in mm",
+        "depth_mm" to "Part depth in mm",
+        "height_mm" to "Part height in mm",
+        "thickness_mm" to "L-bracket wall thickness in mm (3..16)",
+        "gusset_mm" to "L-bracket triangular gusset size in mm (0..36)",
+        "wall_mm" to "Wall thickness in mm (1.5..8)",
+        "floor_mm" to "Project box floor thickness in mm (2..8)",
+        "odA_mm" to "Pipe adapter bottom outer diameter in mm (16..110)",
+        "odB_mm" to "Pipe adapter top outer diameter in mm (12..100)",
+        "outerDiameter_mm" to "Spacer/shim outer diameter in mm (10..120)",
+        "innerDiameter_mm" to "Spacer/shim inner bore diameter in mm (3..100)",
+        "diameter_mm" to "Cylinder diameter in mm (6..150)",
+        "acrossFlats_mm" to "Hex prism width across flats in mm (8..140)"
+    )
+    private val partTypes = listOf("l_bracket", "project_box", "pipe_adapter", "spacer_shim", "box", "cylinder", "hex")
+
+    /** Same structure as the Firebase schema, as Gemini REST `responseSchema` JSON. */
+    fun geminiResponseSchema(): JSONObject {
+        val props = JSONObject()
+            .put("name", JSONObject().put("type", "STRING").put("description", "Descriptive name of the 3D part"))
+            .put("type", JSONObject().put("type", "STRING").put("enum", org.json.JSONArray(partTypes)).put("description", "CAD geometry type"))
+            .put(
+                "booleanMode",
+                JSONObject().put("type", "STRING").put("enum", org.json.JSONArray(listOf("SOLID", "HOLE")))
+                    .put("description", "SOLID for additive material, HOLE for cutout or bore")
+            )
+        numberFields.forEach { (k, d) -> props.put(k, JSONObject().put("type", "NUMBER").put("description", d)) }
+        val part = JSONObject().put("type", "OBJECT").put("properties", props)
+            .put("required", org.json.JSONArray(listOf("name", "type", "booleanMode")))
+        return JSONObject().put("type", "OBJECT").put(
+            "properties",
+            JSONObject()
+                .put("partTitle", JSONObject().put("type", "STRING").put("description", "Concise title for the generated 3D part assembly"))
+                .put("summary", JSONObject().put("type", "STRING").put("description", "One-sentence engineering summary with key mm dimensions"))
+                .put("parts", JSONObject().put("type", "ARRAY").put("items", part))
+        ).put("required", org.json.JSONArray(listOf("partTitle", "summary", "parts")))
+    }
+
+    /** Plain-text description of the JSON shape, for APIs that only support a generic JSON mode. */
+    val jsonFormatInstructions: String by lazy {
+        "Reply with ONLY a JSON object, no prose, shaped like: " +
+            "{\"partTitle\": string, \"summary\": string, \"parts\": [ {\"name\": string, " +
+            "\"type\": one of ${partTypes.joinToString("|")}, \"booleanMode\": \"SOLID\"|\"HOLE\", " +
+            "optional numbers: ${numberFields.joinToString { "\"${it.first}\" (${it.second})" }} } ] }"
+    }
+
+    /** Parses model output (tolerating ```json fences) into scene parts. */
+    fun parseResult(text: String): AiPartResult {
+        val cleaned = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) throw IllegalStateException("The AI reply didn't contain JSON.")
+        val json = JSONObject(cleaned.substring(start, end + 1))
+        val title = json.optString("partTitle", "AI CAD Part").ifBlank { "AI CAD Part" }
+        val summary = json.optString("summary", "Generated by AI.")
+        val partsArray = json.optJSONArray("parts")
+            ?: throw IllegalStateException("Model response missing 'parts' array.")
+
+        val generatedParts = mutableListOf<ScenePart>()
+        for (i in 0 until partsArray.length()) {
+            val item = partsArray.optJSONObject(i) ?: continue
+            generatedParts.add(parseScenePart(item, i))
+        }
+        if (generatedParts.isEmpty()) throw IllegalStateException("Model returned zero valid 3D parts.")
+
+        return AiPartResult(
+            title = title,
+            description = summary,
+            generatedParts = generatedParts,
+            rawJson = json.toString(2),
+            isPlaceholder = false
+        )
+    }
+
+    fun parseScenePart(obj: JSONObject, index: Int): ScenePart {
         val type = obj.optString("type", "box").lowercase().trim()
         val mode = if (obj.optString("booleanMode", "SOLID").equals("HOLE", ignoreCase = true)) {
             BooleanMode.HOLE
