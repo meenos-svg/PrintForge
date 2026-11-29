@@ -45,7 +45,13 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +95,21 @@ fun PrinterTabScreen(
     val cfg = state.printerConfig
     val tel = state.telemetry
     val slice = state.sliceResult
+
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("Cancel the print?") },
+            text = { Text("The current job on the printer will stop and can't be resumed.") },
+            confirmButton = {
+                TextButton(onClick = { confirmCancel = false; viewModel.stopPrintJob() }) {
+                    Text("Cancel print", color = RubyHole)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep printing") } }
+        )
+    }
 
     val statusColor = when (tel.runState) {
         PrinterRunState.IDLE, PrinterRunState.PRINTING -> EmeraldReady
@@ -271,14 +292,14 @@ fun PrinterTabScreen(
                         onClick = { viewModel.togglePauseResumePrint() }
                     )
                     MachineControlButton(
-                        label = "Stop",
+                        label = "Cancel",
                         icon = Icons.Rounded.Stop,
                         accentColor = RubyHole,
                         active = false,
                         contentDesc = stringResource(R.string.cd_stop_print),
                         testTagName = "printer_control_stop",
                         modifier = Modifier.weight(1f),
-                        onClick = { viewModel.stopPrintJob() }
+                        onClick = { confirmCancel = true }
                     )
                 }
             }

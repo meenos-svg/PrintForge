@@ -90,6 +90,7 @@ import com.example.ui.viewport.BuildPlate3DViewport
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun DesignTabScreen(
@@ -536,7 +537,7 @@ private fun PrimitivesSection(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "CSG Boolean",
+            text = "New shapes as",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
@@ -546,10 +547,8 @@ private fun PrimitivesSection(
                 val selected = state.pendingPrimitiveMode == mode
                 FilterChip(
                     selected = selected,
-                    onClick = {
-                        viewModel.setPendingPrimitiveMode(mode)
-                        viewModel.toggleSelectedPartBooleanMode(mode)
-                    },
+                    // Only affects shapes added next; the selected part has its own toggle below.
+                    onClick = { viewModel.setPendingPrimitiveMode(mode) },
                     label = { Text(mode.label, style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = if (isHole) RubyContainer else HotendOrangeContainer,
@@ -689,6 +688,46 @@ private fun PrimitivesSection(
                 accentColor = TechCyan,
                 onValueChange = { v -> viewModel.updateSelectedPartTransform(offsetY = v) }
             )
+            ParameterSliderRow(
+                label = "Height Above Bed (Z)",
+                value = sel.offsetZ,
+                valueRange = 0f..160f,
+                valueLabel = "${sel.offsetZ.toInt()} mm",
+                accentColor = TechCyan,
+                onValueChange = { v -> viewModel.updateSelectedPartTransform(offsetZ = v) }
+            )
+            ParameterSliderRow(
+                label = "Rotation",
+                value = ((sel.rotationZDeg % 360f) + 360f) % 360f,
+                valueRange = 0f..359f,
+                valueLabel = "${(((sel.rotationZDeg % 360f) + 360f) % 360f).toInt()}°",
+                accentColor = TechCyan,
+                onValueChange = { v -> viewModel.updateSelectedPartTransform(rotationZDeg = (v / 5f).roundToInt() * 5f) }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Selected part is",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                BooleanMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = sel.mode == mode,
+                        onClick = { viewModel.toggleSelectedPartBooleanMode(mode) },
+                        label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = if (mode == BooleanMode.HOLE) RubyContainer else HotendOrangeContainer,
+                            selectedLabelColor = if (mode == BooleanMode.HOLE) RubyHole else HotendOrange
+                        ),
+                        modifier = Modifier.testTag("selected_part_mode_${mode.name.lowercase()}")
+                    )
+                }
+            }
             when (val g = sel.geometry) {
                 is PartGeometry.PrimitiveBox -> {
                     ParameterSliderRow(

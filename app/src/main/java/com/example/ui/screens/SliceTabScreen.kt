@@ -506,9 +506,9 @@ fun SliceTabScreen(
                     },
                     testTagName = "slider_retract_speed"
                 )
-                var pauseText by remember(settings.pauseAtLayers) {
-                    mutableStateOf(settings.pauseAtLayers.joinToString(", "))
-                }
+                // Keep the user's own text while typing; parsing re-sorts the list, which would
+                // otherwise rewrite the field mid-entry.
+                var pauseText by rememberSaveable { mutableStateOf(settings.pauseAtLayers.joinToString(", ")) }
                 OutlinedTextField(
                     value = pauseText,
                     onValueChange = { v ->

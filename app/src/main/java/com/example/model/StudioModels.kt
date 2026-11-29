@@ -276,9 +276,10 @@ data class PrinterTelemetry(
     val isConnected: Boolean = false,
     val runState: PrinterRunState = PrinterRunState.DISCONNECTED,
     val machineName: String = "LAN 3D Printer",
-    val nozzleTempC: Float = 24.0f,
+    // Zero until the printer reports real readings (avoids showing made-up temperatures offline).
+    val nozzleTempC: Float = 0f,
     val nozzleTargetC: Float = 0.0f,
-    val bedTempC: Float = 23.0f,
+    val bedTempC: Float = 0f,
     val bedTargetC: Float = 0.0f,
     val ledEnabled: Boolean = false,
     val progressPercent: Int = 0,
@@ -289,7 +290,7 @@ data class PrinterTelemetry(
     val cameraStreamUrl: String = "",
     val lastUploadedFile: String? = null,
     val uploadProgress: Float? = null,
-    val statusNote: String = "Enter printer LAN IP and tap Connect.",
+    val statusNote: String = "Enter the printer's IP, serial number and check code, then tap Connect.",
     val logs: List<ConsoleEntry> = emptyList()
 )
 

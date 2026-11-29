@@ -58,8 +58,9 @@ data class StudioUiState(
     // Design Tab
     val parts: List<ScenePart> = defaultStarterParts(),
     val selectedPartId: String? = null,
-    val builtMesh: BuiltSceneMesh = GeometryEngine.buildSceneMesh(defaultStarterParts()),
-    val isComputingCsg: Boolean = false,
+    // Built off the main thread in StudioViewModel.init; empty until then.
+    val builtMesh: BuiltSceneMesh = GeometryEngine.buildSceneMesh(emptyList()),
+    val isComputingCsg: Boolean = true,
     val showHoleGuides: Boolean = true,
     val isDrawerExpanded: Boolean = true,
     val drawerMode: DesignDrawerMode = DesignDrawerMode.PARAMETRIC,
@@ -126,6 +127,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        scheduleMeshRebuild(_uiState.value.parts, debounce = false)
         viewModelScope.launch {
             val savedPrinter = preferences.printerConfigFlow.first()
             val savedSlice = preferences.sliceSettingsFlow.first()
@@ -138,10 +140,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun scheduleMeshRebuild(parts: List<ScenePart>) {
+    private fun scheduleMeshRebuild(parts: List<ScenePart>, debounce: Boolean = true) {
         meshRebuildJob?.cancel()
         meshRebuildJob = viewModelScope.launch {
             _uiState.update { it.copy(isComputingCsg = true) }
+            // CSG can't be interrupted once started, so wait for slider drags to settle
+            // instead of queueing a rebuild for every intermediate value.
+            if (debounce) delay(MESH_DEBOUNCE_MS)
             val built = withContext(Dispatchers.Default) {
                 GeometryEngine.buildSceneMesh(parts)
             }
@@ -183,34 +188,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun selectParametricKind(kind: ParametricKind) {
         var nextParts: List<ScenePart> = emptyList()
         _uiState.update { state ->
-            val newGeom: PartGeometry = when (kind) {
-                ParametricKind.L_BRACKET -> state.lBracketSpec
-                ParametricKind.PROJECT_BOX -> state.projectBoxSpec
-                ParametricKind.PIPE_ADAPTER -> state.pipeAdapterSpec
-                ParametricKind.SPACER_SHIM -> state.spacerShimSpec
-            }
-            val colorHex = when (kind) {
-                ParametricKind.L_BRACKET -> 0xFFFF6B2B
-                ParametricKind.PROJECT_BOX -> 0xFF38BDF8
-                ParametricKind.PIPE_ADAPTER -> 0xFF22C55E
-                ParametricKind.SPACER_SHIM -> 0xFFF59E0B
-            }
-            val updatedPart = ScenePart(
-                name = kind.label,
-                geometry = newGeom,
-                mode = BooleanMode.SOLID,
-                tintHex = colorHex
-            )
-            nextParts = listOf(updatedPart)
+            val geometry = specFor(state, kind)
+            val part = ScenePart(name = kind.label, geometry = geometry, tintHex = tintFor(kind))
+            // Swap the generated part but keep any primitives and holes the user added.
+            nextParts = state.parts.filterNot { it.geometry.isParametric() } + part
             state.copy(
                 activeParametricKind = kind,
                 parts = nextParts,
-                selectedPartId = updatedPart.id,
+                selectedPartId = part.id,
                 sliceOutdated = state.sliceResult != null
             )
         }
         scheduleMeshRebuild(nextParts)
     }
+
+    private fun specFor(state: StudioUiState, kind: ParametricKind): PartGeometry = when (kind) {
+        ParametricKind.L_BRACKET -> state.lBracketSpec
+        ParametricKind.PROJECT_BOX -> state.projectBoxSpec
+        ParametricKind.PIPE_ADAPTER -> state.pipeAdapterSpec
+        ParametricKind.SPACER_SHIM -> state.spacerShimSpec
+    }
+
+    private fun tintFor(kind: ParametricKind): Long = when (kind) {
+        ParametricKind.L_BRACKET -> 0xFFFF6B2B
+        ParametricKind.PROJECT_BOX -> 0xFF38BDF8
+        ParametricKind.PIPE_ADAPTER -> 0xFF22C55E
+        ParametricKind.SPACER_SHIM -> 0xFFF59E0B
+    }
+
+    private fun PartGeometry.isParametric() = this is PartGeometry.LBracket || this is PartGeometry.ProjectBox ||
+        this is PartGeometry.PipeAdapter || this is PartGeometry.SpacerShim
 
     fun updateLBracket(transform: (PartGeometry.LBracket) -> PartGeometry.LBracket) {
         var nextParts: List<ScenePart> = emptyList()
@@ -264,18 +271,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         geometry: PartGeometry,
         tintHex: Long
     ): StudioUiState {
-        val selected = state.selectedPart
-        val updatedParts = if (selected != null && selected.geometry::class == geometry::class) {
-            state.parts.map { if (it.id == selected.id) it.copy(geometry = geometry) else it }
+        // Edit the selected part if it is this kind, else the first part of this kind, else add
+        // one (replacing a different generated part). Primitives and holes are never removed.
+        val target = state.selectedPart?.takeIf { it.geometry::class == geometry::class }
+            ?: state.parts.firstOrNull { it.geometry::class == geometry::class }
+        val updatedParts: List<ScenePart>
+        val targetId: String
+        if (target != null) {
+            updatedParts = state.parts.map { if (it.id == target.id) it.copy(geometry = geometry) else it }
+            targetId = target.id
         } else {
             val part = ScenePart(name = kind.label, geometry = geometry, tintHex = tintHex)
-            listOf(part)
+            updatedParts = state.parts.filterNot { it.geometry.isParametric() } + part
+            targetId = part.id
         }
-        val nextId = if (selected != null && selected.geometry::class == geometry::class) selected.id else updatedParts.first().id
         return state.copy(
             activeParametricKind = kind,
             parts = updatedParts,
-            selectedPartId = nextId,
+            selectedPartId = targetId,
             sliceOutdated = state.sliceResult != null
         )
     }
@@ -488,7 +501,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Exports (Storage Access Framework) ---
+
+    /** Writes the current STL or G-code to a user-picked document on a background thread. */
+    fun writeExport(uri: android.net.Uri, kind: ExportKind) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (bytes, label) = when (kind) {
+                        ExportKind.STL -> {
+                            val p = buildValidatedStlPayload() ?: error("No solid parts to export")
+                            p.bytes to "${p.filename} (${p.bytes.size / 1024} KB • ${if (p.manifoldReport.isWatertight) "watertight" else "has open edges"})"
+                        }
+                        ExportKind.GCODE -> {
+                            val g = _uiState.value.sliceResult ?: error("Nothing sliced yet")
+                            val b = g.gcode.toByteArray(Charsets.UTF_8)
+                            b to "${g.jobName} (${b.size / 1024} KB)"
+                        }
+                    }
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Couldn't open the file")
+                    label
+                }
+            }
+            showBanner(result.fold({ "Saved $it" }, { "Save failed: ${it.localizedMessage ?: "write error"}" }))
+        }
+    }
+
     // --- Validated Binary STL Export ---
+
+    fun stlFileName(): String? {
+        val state = _uiState.value
+        if (state.builtMesh.triangles.none { !it.isHole }) return null
+        return (state.selectedPart?.name ?: "PrintForge_Part").replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32) + ".stl"
+    }
 
     fun buildValidatedStlPayload(): StlExportPayload? {
         val state = _uiState.value
@@ -612,7 +658,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun disconnectPrinter(note: String = "Disconnected.") {
+    private fun disconnectPrinter(note: String = "Disconnected.", isError: Boolean = false) {
         telemetryPollJob?.cancel()
         telemetryPollJob = null
         printerService.disconnect()
@@ -621,7 +667,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 telemetry = state.telemetry.copy(
                     isConnected = false,
-                    runState = if (note == "Disconnected.") PrinterRunState.DISCONNECTED else PrinterRunState.ERROR,
+                    runState = if (isError) PrinterRunState.ERROR else PrinterRunState.DISCONNECTED,
                     uploadProgress = null,
                     statusNote = note
                 )
@@ -644,7 +690,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         failures++
                         appendLog("ERR", res.reason)
                         if (failures >= MAX_POLL_FAILURES) {
-                            disconnectPrinter("Lost connection after $failures failed status checks: ${res.reason}")
+                            disconnectPrinter("Lost connection after $failures failed status checks: ${res.reason}", isError = true)
                         }
                     }
                 }
@@ -713,6 +759,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!_uiState.value.telemetry.isConnected) {
             showBanner("Connect to the printer first.")
+            return
+        }
+        if (_uiState.value.sliceOutdated) {
+            showBanner("The model or settings changed since slicing — tap Generate G-Code again first.")
+            return
+        }
+        val runState = _uiState.value.telemetry.runState
+        if (runState == PrinterRunState.PRINTING || runState == PrinterRunState.PAUSED || runState == PrinterRunState.HEATING) {
+            showBanner("The printer is busy with another job. Cancel or wait for it to finish first.")
             return
         }
         val level = _uiState.value.printerConfig.levelBeforePrint
@@ -793,6 +848,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val POLL_INTERVAL_MS = 2_000L
+        const val MESH_DEBOUNCE_MS = 120L
         const val MAX_POLL_FAILURES = 3
     }
 }
+
+enum class ExportKind { STL, GCODE }
