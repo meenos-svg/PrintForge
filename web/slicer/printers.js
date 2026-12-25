@@ -30,6 +30,7 @@ export const K10 = {
   raftGap: 0.22,
   nameLength: 20,
   priming: 18,
+  slowest: 1.8, // a test cube worked out at 11 minutes took about 20 on the real printer, heating included
   startAt: [10, 3.5, 1],
   warmUp: 90,
   after: ['Eject the card and put it in the printer.', 'Clear the bed, then press the play button once.'],
@@ -37,7 +38,7 @@ export const K10 = {
     print: [
       'Put the card in the printer and make sure the bed is empty.',
       'Press the play button once. It heats up for a few minutes before it moves.',
-      'It prints the newest file on the card. Delete old print files so there is no mix-up.',
+      'It has no screen to pick from, so it prints the newest file on the card. To avoid mix-ups, delete old print files in the Files app before you save a new one.',
       'It draws two lines along the front first. That is normal.',
       'Watch the first layer. The lines should lie flat and stick.',
     ],
@@ -102,11 +103,10 @@ export const K10 = {
 };
 
 // Tina2C (HEPHI3D / Entina): start and end G-code, heat, speeds and raft are copied from files its own app
-// made and printed (Dec 2026). It measures the bed (G29) and wipes the nozzle (G12) before every print.
+// made and printed (Dec 2026). A 10 mm test cube from this app came out clean the same month. It measures the bed (G29) and wipes the nozzle (G12) before every print.
 export const TINA2C = {
   id: 'tina2c',
   name: 'Tina2C',
-  untested: true,
   bedX: 100,
   bedY: 100,
   maxHeight: 95,

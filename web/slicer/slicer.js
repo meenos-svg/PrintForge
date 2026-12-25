@@ -299,6 +299,11 @@ function coolSpeed(jobs, i, s) {
   return Math.min(s.speed, Math.max(Math.min(s.minSpeed, s.speed), want));
 }
 
+/** What to tell the person. A printer known to run late gets a range instead of one hopeful number. */
+export function timeRange(sec, printer) {
+  return printer.slowest ? `${formatTime(sec)} to ${formatTime(sec * printer.slowest)}` : formatTime(sec);
+}
+
 export function formatTime(sec) {
   const m = Math.max(1, Math.round(sec / 60));
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;

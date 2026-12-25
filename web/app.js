@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { PRINTERS, LIMITS } from './slicer/printers.js';
 import { parseStl, place, rotate90, boundsOf } from './slicer/stl.js';
-import { checkFit, room, advise, formatTime } from './slicer/slicer.js';
+import { checkFit, room, advise, timeRange } from './slicer/slicer.js';
 import { saveGcode } from './save.js';
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +55,7 @@ function fillGuide() {
     ['I need to stop it', printer.guide.stop],
     ["It won't stick to the bed", 'Stop the print. Wipe the bed clean once it is cool, then try again. Turning on "Print on a raft" helps too.'],
     ['Parts droop or look stringy', 'Something was printing in mid-air. Tip the model so a different side is down, or pick a simpler one.'],
+    ['The card does not show up on the computer', 'Unplug the reader, push the card all the way into it, and plug it back in. Try another USB port if there is one.'],
     ['The printer does not see my file', 'Save it straight onto the card, not in a folder, and keep the name short with only letters and numbers.'],
   ].flatMap(([q, a]) => [el('dt', q), el('dd', a)]));
 }
@@ -181,7 +182,7 @@ function done(r) {
   result = r;
   $('progress').hidden = $('slice').hidden = true; $('slice').disabled = false;
   $('result').hidden = $('viewtabs').hidden = false;
-  $('rTime').textContent = formatTime(r.seconds); $('rGrams').textContent = `${r.grams.toFixed(1)} g`; $('rMetres').textContent = `${r.metres.toFixed(1)} m`;
+  $('rTime').textContent = timeRange(r.seconds, printer); $('rGrams').textContent = `${r.grams.toFixed(1)} g`; $('rMetres').textContent = `${r.metres.toFixed(1)} m`;
   view.setLayers(r.preview);
   $('layer').max = $('layer').value = r.preview.length;
   show('layers');
