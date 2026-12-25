@@ -55,6 +55,15 @@ test('solid skins, sparse middle', () => {
   assert.ok(mid.has(KIND.SPARSE) && !mid.has(KIND.SOLID));
 });
 
+test('fill lines tuck into the wall by about a quarter line, no more', () => {
+  const r = run(box(20, 20, 6), { infill: 100 });
+  const step = 0.4 - 0.2 * (1 - Math.PI / 4);
+  const wallEdge = 40 + 0.4 + 2 * step; // inner edge of the third wall
+  const left = Math.min(...moves(r).filter((m) => m[4] === KIND.SOLID && m[5] > 1).flatMap((m) => [m[0], m[2]]));
+  const overlap = wallEdge - (left - 0.2);
+  assert.ok(overlap > 0.06 && overlap < 0.14, `overlap ${overlap.toFixed(3)} mm`);
+});
+
 test('a thin neck keeps its walls and the ends keep their fill', () => {
   const area = 20 * 20 * 2 + 15 * 1.2;
   const r = run(dumbbell(1.2, 4), { infill: 100 });
@@ -74,7 +83,7 @@ test('a ball, an inside-out ball and a hollow box', () => {
   near(plastic(run(sphere(10), { infill: 100 })), want, 6, 'ball mm3');
   near(plastic(run(flip(sphere(10)), { infill: 100 })), want, 6, 'inside-out ball mm3');
   const hollow = join(box(20, 20, 20), flip(box(14, 14, 14, [3, 3, 3])));
-  near(plastic(run(hollow, { infill: 100 })), 8000 - 2744, 5, 'hollow box mm3');
+  near(plastic(run(hollow, { infill: 100 })), 8000 - 2744, 6, 'hollow box mm3');
 });
 
 test('overlapping bodies print as one', () => {

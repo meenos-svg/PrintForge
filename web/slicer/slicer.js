@@ -62,7 +62,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   const firstLine = line(s.firstLineWidth, h0), midLine = line(s.lineWidth, h);
 
   const box = { minX: b.min[0], maxX: b.max[0], minY: b.min[1], maxY: b.max[1] };
-  const deepest = firstLine.w / 2 + s.walls * firstLine.step;
+  const deepest = firstLine.w / 2 + s.walls * firstLine.step + firstLine.w / 4;
   const region = new Region(box, deepest);
   const skin = new SkinGrid(box);
 
@@ -75,8 +75,9 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     solid[i] = skin.from(region);
     const walls = [];
     for (let k = 0; k < s.walls; k++) walls.push(region.loopsAt(l.w / 2 + k * l.step));
-    // Fill lines end on the innermost wall's inner edge, so their round ends bite into it.
-    plans[i] = { walls, fill: region.loopsAt(l.w / 2 + (s.walls - 0.5) * l.step) };
+    // Fill lines stop a quarter line short of the innermost wall, so their round ends overlap it by a
+    // quarter. The first printed cube ran right up to it and left a dotted ridge around the top.
+    plans[i] = { walls, fill: region.loopsAt(l.w / 2 + (s.walls - 0.5) * l.step + l.w / 4) };
     cuts[i] = null;
   };
 
