@@ -22,7 +22,7 @@ npm test
 
 ## Put it online
 
-Host the `web` folder on anything that serves plain files over https (GitHub Pages, Cloudflare Pages, Netlify). Installing it as an app needs https.
+`.github/workflows/web-deploy.yml` puts this folder on GitHub Pages each time `main` changes, if the tests pass. Turn it on once: repo **Settings > Pages > Source: GitHub Actions**. On a free plan the repo has to be public.
 
 When you change a file, raise the number in `STORE` at the top of `sw.js`, so installed copies clear the old one.
 
