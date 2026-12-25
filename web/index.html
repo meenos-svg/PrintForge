@@ -57,6 +57,7 @@
         <button data-infill="40" aria-pressed="false">Strong<small>40% fill</small></button>
         <button data-infill="100" aria-pressed="false">Solid<small>100% fill</small></button>
       </div>
+      <label class="check"><input type="checkbox" id="raft"> Print on a raft <small>A thin throwaway base. It holds better and peels off after.</small></label>
       <details>
         <summary>More settings</summary>
         <div class="grid" id="fields"></div>
@@ -64,6 +65,7 @@
       </details>
     </div>
     <div class="step" id="go" hidden>
+      <p class="note" id="untested" hidden>PrintForge hasn't made a print on this printer yet. Do the test cube first, and stay with it.</p>
       <div id="notes" aria-live="polite"></div>
       <button id="slice" class="main">Slice it</button>
       <progress id="progress" max="1" value="0" hidden></progress>
@@ -71,7 +73,7 @@
         <dl><div><dt>Time</dt><dd id="rTime"></dd></div><div><dt>Plastic</dt><dd id="rGrams"></dd></div><div><dt>Filament</dt><dd id="rMetres"></dd></div></dl>
         <label class="name">File name <input id="name" maxlength="20" autocomplete="off" spellcheck="false"></label>
         <button id="save" class="main">Save to the card</button>
-        <ol class="after"><li>Eject the card and put it in the printer.</li><li>Clear the bed, then press the play button once.</li><li>Stay close and watch the first layer. The nozzle is hot enough to burn.</li></ol>
+        <ol class="after" id="after"></ol>
       </div>
     </div>
   </section>
