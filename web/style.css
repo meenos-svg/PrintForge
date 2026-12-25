@@ -1,0 +1,59 @@
+@font-face{font-family:"Space Grotesk";src:url(fonts/space_grotesk.ttf);font-weight:300 700;font-display:swap}
+@font-face{font-family:Inter;src:url(fonts/inter.ttf);font-weight:100 900;font-display:swap}
+/* Colours are the Android app's own: charcoal shop, hot-end orange, bed cyan. */
+:root{color-scheme:dark;--bg:#0d1117;--card:#141a22;--high:#1c2430;--line:#2f3c4f;--ink:#f1f5f9;--soft:#a9b6c8;--hot:#ff6b2b;--onhot:#1a0900;--cool:#38bdf8;--warn:#f5b041;--bad:#ff8095}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--line)}
+header img{border-radius:8px}
+h1{font:700 22px/1 "Space Grotesk",Inter,sans-serif;margin:0;flex:1}
+h2{font:600 18px/1.2 "Space Grotesk",Inter,sans-serif;margin:0}
+.printer{color:var(--soft);font-size:14px;display:flex;align-items:center;gap:8px}
+select,input:not([type=range]){font:inherit;font-size:16px;color:var(--ink);background:var(--high);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:44px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 380px}
+.stage{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 40%,#1b2532,#0b0f14 75%)}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;outline-offset:-3px}
+.empty{position:absolute;inset:auto 0 8%;text-align:center;color:var(--soft);pointer-events:none}
+.empty p{margin:4px}.empty .big{font:600 24px/1.2 "Space Grotesk",Inter,sans-serif;color:var(--ink)}
+.viewtabs{position:absolute;top:12px;left:12px;display:flex}
+.viewtabs button{border-radius:0;min-width:84px}
+.viewtabs button:first-child{border-radius:8px 0 0 8px}.viewtabs button:last-child{border-radius:0 8px 8px 0;border-left:0}
+.layers{position:absolute;inset:auto 12px 12px;background:#141a22e6;border:1px solid var(--line);border-radius:10px;padding:8px 14px}
+.layers label{display:flex;justify-content:space-between;font-size:14px;color:var(--soft)}
+.panel{overflow-y:auto;border-left:1px solid var(--line);background:var(--card)}
+.step{padding:18px 20px;display:grid;gap:12px;border-bottom:1px solid var(--line)}
+button{font:600 15px/1.2 Inter,system-ui,sans-serif;color:var(--ink);background:var(--high);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;cursor:pointer}
+button:hover{border-color:var(--soft)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.main{background:var(--hot);color:var(--onhot);border-color:var(--hot);font-size:17px;min-height:52px}
+button[aria-pressed=true]{border-color:var(--hot);background:#3e1c0e}
+:focus-visible{outline:3px solid var(--cool);outline-offset:2px}
+.row,.choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.three,.choices{grid-template-columns:repeat(3,1fr)}
+.choices small{display:block;font-weight:400;font-size:13px;color:var(--soft);margin-top:3px}
+.info{margin:0;color:var(--soft);overflow-wrap:anywhere}
+.slide{display:grid;grid-template-columns:1fr auto;color:var(--soft);font-size:15px}
+.slide output,.layers output{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{grid-column:1/-1;width:100%;height:32px;margin:0;accent-color:var(--hot);cursor:pointer}
+summary{cursor:pointer;color:var(--soft);padding:8px 0;min-height:44px;display:flex;align-items:center}
+summary::before{content:"+";width:20px;font-weight:700}details[open] summary::before{content:"\2212"}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.grid label,.name{display:grid;gap:4px;font-size:14px;color:var(--soft)}
+.grid input,.name input{width:100%}
+.note{margin:0 0 8px;padding:10px 12px;border-radius:8px;background:#3a2a0c;color:#ffdf9e}
+.note.bad{background:#3b121d;color:#ffc2cb}
+progress{width:100%;height:10px;accent-color:var(--hot)}
+#result{display:grid;gap:12px}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0}
+dt{color:var(--soft);font-size:14px}dd{margin:0;font:600 20px/1.2 "Space Grotesk",Inter,sans-serif}
+.after{margin:0;padding-left:20px;color:var(--soft);font-size:15px}
+#drop{position:fixed;inset:12px;border:3px dashed var(--hot);border-radius:16px;background:#0d1117d9;display:grid;place-items:center;font:600 28px "Space Grotesk",Inter,sans-serif;z-index:9;pointer-events:none}
+@media(max-width:800px){
+  body{height:auto;min-height:100dvh}
+  main{display:block}
+  .stage{height:52dvh;min-height:280px;position:sticky;top:0;z-index:1}
+  .panel{border-left:0;overflow:visible;position:relative;z-index:2}
+  header{padding:8px 12px}.printer{font-size:0;gap:0}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

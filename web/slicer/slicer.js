@@ -1,0 +1,243 @@
+import { Region, SkinGrid, cutMesh, scanlines, signedArea } from './region.js';
+import { Writer, audit, num } from './gcode.js';
+import { K10, cleanSettings } from './printers.js';
+import { boundsOf } from './stl.js';
+
+/** Something the person can fix, worded for them. */
+export class SliceError extends Error {}
+
+export const KIND = { OUTER: 0, INNER: 1, SPARSE: 2, SOLID: 3 };
+
+/** Checks that need no slicing, so the page can show them straight away. */
+export function checkFit(b, printer = K10) {
+  const [w, d, h] = b.size;
+  const m = printer.edgeMargin;
+  if (w > printer.bedX - 2 * m || d > printer.bedY - printer.minPartY - m) return `Too big: ${w.toFixed(0)} × ${d.toFixed(0)} mm. The most that fits is ${printer.bedX - 2 * m} × ${printer.bedY - printer.minPartY - m} mm. Make it smaller or turn it.`;
+  if (h > printer.maxHeight) return `Too tall: ${h.toFixed(0)} mm. The most that fits is ${printer.maxHeight} mm.`;
+  if (h < 0.2 || w < 1 || d < 1) return 'Too small to print. Make it bigger.';
+  if (b.min[0] < m - 0.01 || b.max[0] > printer.bedX - m + 0.01 || b.max[1] > printer.bedY - m + 0.01) return 'Part of it hangs off the bed. Move it back on.';
+  if (b.min[1] < printer.minPartY - 0.01) return 'Too close to the front. The printer draws its two starting lines there.';
+  return null;
+}
+
+/** Things that slice fine but may print badly. */
+export function advise(tris) {
+  const b = boundsOf(tris);
+  let overhang = 0, touching = 0;
+  for (let i = 0; i < tris.length; i += 9) {
+    const ux = tris[i + 3] - tris[i], uy = tris[i + 4] - tris[i + 1], uz = tris[i + 5] - tris[i + 2];
+    const vx = tris[i + 6] - tris[i], vy = tris[i + 7] - tris[i + 1], vz = tris[i + 8] - tris[i + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz);
+    if (!l || nz / l > -0.8) continue; // steeper than about 53 degrees from upright is hard to print in air
+    const flat = -nz / 2, zMax = Math.max(tris[i + 2], tris[i + 5], tris[i + 8]);
+    if (zMax < b.min[2] + 0.15) touching += flat; else overhang += flat;
+  }
+  const out = [];
+  if (overhang > 25) out.push('Parts of this hang in the air. They may droop, because this version has no supports yet. Turning the model can help.');
+  if (touching < 30) out.push('Only a tiny bit touches the bed, so it could come loose. Try turning it so a flat side is down.');
+  return out;
+}
+
+/**
+ * Turns a placed mesh into G-code.
+ * tris: 9 numbers per triangle, in bed millimetres with 0,0 at the front left corner.
+ */
+export function slice(tris, input = {}, { name = 'model', printer = K10, onProgress = () => {} } = {}) {
+  const s = cleanSettings(input, printer);
+  const b = boundsOf(tris);
+  const misfit = checkFit(b, printer);
+  if (misfit) throw new SliceError(misfit);
+  const height = b.max[2] - b.min[2];
+  const h = s.layerHeight, h0 = s.firstLayerHeight;
+  const count = 1 + Math.max(0, Math.ceil((height - h0) / h - 0.5 - 1e-6));
+  const top = (i) => h0 + i * h;
+  const planes = Array.from({ length: count }, (_, i) => b.min[2] + Math.min(i === 0 ? h0 / 2 : top(i) - h / 2, height - 0.001));
+  const cuts = cutMesh(tris, planes);
+
+  const filamentArea = Math.PI * (printer.filamentDiameter / 2) ** 2;
+  // A squashed line has round sides. Lines sit slightly closer than their width so the rounds overlap
+  // and a solid area really is solid.
+  const line = (w, lh) => ({ w, lh, step: w - lh * (1 - Math.PI / 4), perMm: ((w - lh) * lh + (Math.PI * lh * lh) / 4) / filamentArea * s.flow });
+  const firstLine = line(s.firstLineWidth, h0), midLine = line(s.lineWidth, h);
+
+  const box = { minX: b.min[0], maxX: b.max[0], minY: b.min[1], maxY: b.max[1] };
+  const deepest = firstLine.w / 2 + s.walls * firstLine.step + firstLine.w / 4;
+  const region = new Region(box, deepest);
+  const skin = new SkinGrid(box);
+
+  // Skins need the layers above and below, so work out outlines a few layers ahead of the printing.
+  const solid = new Array(count), plans = new Array(count);
+  const plan = (i) => {
+    if (i >= count || plans[i] !== undefined) return;
+    const l = i === 0 ? firstLine : midLine;
+    if (!region.load(cuts[i])) { plans[i] = null; solid[i] = new Uint8Array(skin.cols * skin.rows); cuts[i] = null; return; }
+    solid[i] = skin.from(region);
+    const walls = [];
+    for (let k = 0; k < s.walls; k++) walls.push(region.loopsAt(l.w / 2 + k * l.step));
+    // Fill lines stop a quarter line short of the innermost wall, so their round ends overlap it by a
+    // quarter. The first printed cube ran right up to it and left a dotted ridge around the top.
+    plans[i] = { walls, fill: region.loopsAt(l.w / 2 + (s.walls - 0.5) * l.step + l.w / 4) };
+    cuts[i] = null;
+  };
+
+  const w = new Writer(s, printer);
+  w.raw(...printer.startGcode(s.temp), `M204 S${s.acceleration}`);
+  w.x = 10; w.y = 3.5; w.z = 1;
+  w.filament = 18;
+  w.seconds = 90;
+  const preview = [];
+  let emptyLayers = 0;
+
+  for (let i = 0; i < count; i++) {
+    for (let k = i; k <= i + s.topLayers; k++) plan(k);
+    if (i % 5 === 0) onProgress(i / count);
+    const p = plans[i];
+    plans[i] = null;
+    if (!p || !p.walls[0].length) { if (!p) emptyLayers++; continue; }
+    const l = i === 0 ? firstLine : midLine;
+    const sparse = sparseMap(solid, i, count, s, skin);
+    if (i - s.bottomLayers - 1 >= 0) solid[i - s.bottomLayers - 1] = null;
+
+    const jobs = layerJobs(p, l, i, s, skin, sparse, w);
+    const v = coolSpeed(jobs, i, s);
+    w.raw(';LAYER_CHANGE', `;Z:${num(top(i), 3)}`, `;LAYER:${i}`);
+    w.retract();
+    w.zeroE();
+    w.moveZ(top(i));
+    if (i === 1 && s.fan > 0) w.raw(`M106 S${Math.round((s.fan * 255) / 100)}`);
+    const shown = [];
+    let lastKind = -1;
+    for (const job of jobs) {
+      if (job.kind !== lastKind) { w.raw(`;TYPE:${['Outer wall', 'Inner wall', 'Sparse infill', 'Solid infill'][job.kind]}`); lastKind = job.kind; }
+      w.travel(job.pts[0][0], job.pts[0][1]);
+      for (let k = 1; k < job.pts.length; k++) {
+        const a = job.pts[k - 1], c = job.pts[k];
+        w.extrude(c[0], c[1], l.perMm, v);
+        shown.push(a[0], a[1], c[0], c[1], job.kind);
+      }
+    }
+    preview.push({ z: top(i), moves: new Float32Array(shown) });
+  }
+  if (!preview.length) throw new SliceError('Nothing came out. The walls of this model may be thinner than 0.4 mm. Try making it bigger.');
+  w.raw(...printer.endGcode());
+
+  const grams = (w.filament * filamentArea * printer.filamentDensity) / 1000;
+  const head = [
+    '; made by PrintForge Web',
+    `; printer: ${printer.name}`,
+    `; model: ${name.replace(/[^\x20-\x7e]/g, '')}`,
+    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s`,
+    `; filament: ${(w.filament / 1000).toFixed(2)} m, ${grams.toFixed(2)} g`,
+    `; estimated time: ${formatTime(w.seconds)}`,
+  ];
+  const gcode = head.concat(w.out).join('\n') + '\n';
+  const check = audit(gcode, printer);
+  if (check.problems.length) throw new Error(`Safety check stopped this file: ${check.problems.join('; ')}.`);
+  onProgress(1);
+  return { gcode, preview, seconds: w.seconds, grams, metres: w.filament / 1000, layers: count, emptyLayers, settings: s, box: check.box };
+}
+
+/** Marks where the fill may be sparse: solid here and in every skin layer above and below. */
+function sparseMap(solid, i, count, s, skin) {
+  const out = new Uint8Array(skin.cols * skin.rows);
+  if (s.infill >= 100 || i < s.bottomLayers || i + s.topLayers >= count) return out;
+  out.set(solid[i]);
+  for (let k = i - s.bottomLayers; k <= i + s.topLayers; k++) {
+    const m = solid[k];
+    for (let c = 0; c < out.length; c++) out[c] &= m[c];
+  }
+  return out;
+}
+
+/** Everything one layer prints, in order: each island's inner walls, outer wall, then fill. */
+function layerJobs(p, l, i, s, skin, sparse, w) {
+  const islands = new Map();
+  const of = (id) => { if (!islands.has(id)) islands.set(id, { walls: [], fill: [] }); return islands.get(id); };
+  p.walls.forEach((loops, k) => loops.forEach((loop) => of(loop.island).walls.push({ k, loop })));
+  p.fill.forEach((loop) => of(loop.island).fill.push(loop));
+
+  const jobs = [];
+  let at = [w.x, w.y];
+  const left = [...islands.values()].filter((g) => g.walls.length);
+  while (left.length) {
+    let bi = 0, bd = Infinity;
+    left.forEach((g, n) => { const q = g.walls[0].loop[0], d = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2; if (d < bd) { bd = d; bi = n; } });
+    const g = left.splice(bi, 1)[0];
+    const deep = Math.max(...g.walls.map((x) => x.k));
+    for (let k = deep; k >= 0; k--) {
+      const loops = g.walls.filter((x) => x.k === k).map((x) => x.loop);
+      while (loops.length) {
+        let li = 0, ld = Infinity;
+        loops.forEach((lp, n) => { const q = lp[0], d = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2; if (d < ld) { ld = d; li = n; } });
+        const lp = loops.splice(li, 1)[0];
+        const from = seam(lp);
+        const pts = [...lp.slice(from), ...lp.slice(0, from), lp[from]];
+        jobs.push({ kind: k === 0 ? KIND.OUTER : KIND.INNER, pts });
+        at = pts[pts.length - 1];
+      }
+    }
+    if (g.fill.length) at = fillJobs(jobs, g.fill, l, i, s, skin, sparse, at);
+  }
+  return jobs;
+}
+
+/** Start each loop at its back corner, so the little start marks line up in one place. */
+function seam(loop) {
+  let best = 0, score = -Infinity;
+  loop.forEach(([x, y], n) => { const v = y + x * 0.05; if (v > score) { score = v; best = n; } });
+  return best;
+}
+
+function fillJobs(jobs, loops, l, i, s, skin, sparse, at) {
+  const every = s.infill <= 0 ? Infinity : Math.max(1, Math.round(100 / s.infill));
+  const pieces = [];
+  for (const [k, x0, y0, x1, y1] of scanlines(loops, l.step, i % 2 ? -45 : 45)) {
+    const len = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(len / 0.3));
+    const onGrid = every !== Infinity && ((k % every) + every) % every === 0;
+    const isSparse = (q) => { const c = skin.at(x0 + ((x1 - x0) * (q + 0.5)) / n, y0 + ((y1 - y0) * (q + 0.5)) / n); return c >= 0 && sparse[c] === 1; };
+    let run = 0, cur = isSparse(0);
+    for (let q = 1; q <= n; q++) {
+      const v = q < n ? isSparse(q) : !cur;
+      if (v === cur) continue;
+      if (!cur || onGrid) {
+        const a = run / n, z = q / n;
+        if (((z - a) * len) >= 0.35) pieces.push({ kind: cur ? KIND.SPARSE : KIND.SOLID, pts: [[x0 + (x1 - x0) * a, y0 + (y1 - y0) * a], [x0 + (x1 - x0) * z, y0 + (y1 - y0) * z]] });
+      }
+      run = q; cur = v;
+    }
+  }
+  // Solid lines first, then sparse, always taking the nearest end next.
+  for (const kind of [KIND.SOLID, KIND.SPARSE]) {
+    const pool = pieces.filter((x) => x.kind === kind);
+    while (pool.length) {
+      let bi = 0, bd = Infinity, flip = false;
+      for (let n = 0; n < pool.length; n++) {
+        const [p, q] = pool[n].pts;
+        const d0 = (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2, d1 = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2;
+        if (d0 < bd) { bd = d0; bi = n; flip = false; }
+        if (d1 < bd) { bd = d1; bi = n; flip = true; }
+      }
+      const job = pool[bi];
+      pool[bi] = pool[pool.length - 1]; pool.pop();
+      if (flip) job.pts.reverse();
+      jobs.push(job);
+      at = job.pts[1];
+    }
+  }
+  return at;
+}
+
+/** Tiny layers print slower so each one can set before the next lands on it. */
+function coolSpeed(jobs, i, s) {
+  if (i === 0) return s.speed;
+  let len = 0;
+  for (const j of jobs) for (let k = 1; k < j.pts.length; k++) len += Math.hypot(j.pts[k][0] - j.pts[k - 1][0], j.pts[k][1] - j.pts[k - 1][1]);
+  const want = len / s.minLayerSeconds;
+  return Math.min(s.speed, Math.max(Math.min(s.minSpeed, s.speed), want));
+}
+
+export function formatTime(sec) {
+  const m = Math.max(1, Math.round(sec / 60));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
