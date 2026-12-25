@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
-import { PRINTERS, PLANNED, LIMITS } from './slicer/printers.js';
+import { PRINTERS, LIMITS } from './slicer/printers.js';
 import { parseStl, place, rotate90, boundsOf } from './slicer/stl.js';
-import { checkFit, advise, formatTime } from './slicer/slicer.js';
+import { checkFit, room, advise, formatTime } from './slicer/slicer.js';
 import { saveGcode } from './save.js';
 
 const $ = (id) => document.getElementById(id);
@@ -17,16 +17,47 @@ let name = 'model';
 let settings = { ...printer.defaults };
 let result = null;
 let worker = null;
-const view = new Viewer($('view'), printer);
 
 // ---- Remembered settings ----
-const KEY = 'printforge.settings';
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) for (const [k] of FIELDS) if (Number.isFinite(s[k])) settings[k] = s[k]; } catch { /* storage may be off */ }
-const remember = () => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(FIELDS.map(([k]) => [k, settings[k]])))); } catch { /* fine */ } };
+// Each printer keeps its own, so one printer's heat never lands on the other.
+const KEEP = [...FIELDS.map(([k]) => k), 'raft'];
+const key = () => (printer.id === 'k10' ? 'printforge.settings' : `printforge.settings.${printer.id}`);
+function recall() {
+  settings = { ...printer.defaults };
+  try { const s = JSON.parse(localStorage.getItem(key())); if (s) for (const k of KEEP) if (Number.isFinite(s[k])) settings[k] = s[k]; } catch { /* storage may be off */ }
+}
+const remember = () => { try { localStorage.setItem(key(), JSON.stringify(Object.fromEntries(KEEP.map((k) => [k, settings[k]])))); localStorage.setItem('printforge.printer', printer.id); } catch { /* fine */ } };
+try { printer = PRINTERS.find((p) => p.id === localStorage.getItem('printforge.printer')) ?? printer; } catch { /* fine */ }
+recall();
 
 for (const p of PRINTERS) $('printer').add(new Option(p.name, p.id));
-for (const p of PLANNED) { const o = new Option(`${p.name} (not ready yet)`, p.id); o.disabled = true; $('printer').add(o); }
-$('printer').onchange = (e) => { printer = PRINTERS.find((p) => p.id === e.target.value); settings = { ...printer.defaults }; view.setPrinter(printer); showSettings(); refresh(); };
+$('printer').value = printer.id;
+const view = new Viewer($('view'), printer);
+$('printer').onchange = (e) => { printer = PRINTERS.find((p) => p.id === e.target.value); recall(); view.setPrinter(printer); showPrinter(); showSettings(); if (base) centre(); refresh(); };
+function showPrinter() {
+  fillGuide();
+  $('after').replaceChildren(...[...printer.after, 'Stay close and watch the first layer. The nozzle is hot enough to burn.'].map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+  $('untested').hidden = !printer.untested;
+  $('name').maxLength = printer.nameLength;
+  $('name').value = shortName($('name').value);
+}
+
+// ---- The how-to ----
+const guide = $('guide');
+document.querySelectorAll('[data-guide]').forEach((b) => (b.onclick = () => { guide.showModal(); guide.querySelector('.guidebody').scrollTop = 0; }));
+$('guideClose').onclick = $('guideDone').onclick = () => guide.close();
+guide.onclick = (e) => { if (e.target === guide) guide.close(); }; // a click outside the box
+function fillGuide() {
+  const el = (tag, textContent) => Object.assign(document.createElement(tag), { textContent });
+  guide.querySelector('[data-printer]').textContent = printer.name;
+  for (const k of ['print', 'off']) guide.querySelector(`[data-list=${k}]`).replaceChildren(...printer.guide[k].map((t) => el('li', t)));
+  guide.querySelector('[data-list=fixes]').replaceChildren(...[
+    ['I need to stop it', printer.guide.stop],
+    ["It won't stick to the bed", 'Stop the print. Wipe the bed clean once it is cool, then try again. Turning on "Print on a raft" helps too.'],
+    ['Parts droop or look stringy', 'Something was printing in mid-air. Tip the model so a different side is down, or pick a simpler one.'],
+    ['The printer does not see my file', 'Save it straight onto the card, not in a folder, and keep the name short with only letters and numbers.'],
+  ].flatMap(([q, a]) => [el('dt', q), el('dd', a)]));
+}
 
 // ---- Opening a model ----
 $('open').onclick = () => $('file').click();
@@ -67,7 +98,8 @@ function load(tris, file, { infill, y } = {}) {
   centre(y);
   const b = boundsOf(base).size;
   // A model far too big for the bed gets shrunk to fit, and the note says so.
-  const most = Math.min((printer.bedX - 4) / b[0], (printer.bedY - printer.minPartY - 4) / b[1], printer.maxHeight / b[2]);
+  const r = room(printer, settings.raft);
+  const most = Math.min((r.x - 2) / b[0], (r.y - 2) / b[1], r.z / b[2]);
   let shrunk = false;
   if (most < 1) { $('scale').value = Math.max(10, Math.floor(most * 100)); shrunk = true; centre(); }
   $('empty').hidden = true;
@@ -78,7 +110,7 @@ function load(tris, file, { infill, y } = {}) {
 function info(text, bad) { const p = $('fileInfo'); p.hidden = false; p.textContent = text; p.style.color = bad ? 'var(--bad)' : ''; }
 
 // ---- Placing it ----
-function centre(y) { $('x').value = 50; $('y').value = y ?? (printer.bedY + printer.minPartY) / 2; }
+function centre(y) { $('x').value = 50; $('y').value = y ?? (printer.bedY + printer.minPartY - printer.edgeMargin) / 2; }
 $('centre').onclick = () => { centre(); refresh(); };
 for (const id of ['scale', 'x', 'y']) $(id).oninput = refresh;
 for (const [id, axis] of [['rx', 'x'], ['ry', 'y'], ['rz', 'z']]) $(id).onclick = () => { base = rotate90(base, axis); refresh(); };
@@ -88,7 +120,7 @@ function refresh() {
   forget();
   const k = $('scale').value / 100;
   placed = place(base, k, +$('x').value, +$('y').value);
-  const b = boundsOf(placed), misfit = checkFit(b, printer);
+  const b = boundsOf(placed), misfit = checkFit(b, printer, settings.raft);
   $('scaleNow').textContent = `${$('scale').value}%  ·  ${b.size.map((v) => v.toFixed(v < 10 ? 1 : 0)).join(' × ')} mm`;
   $('xNow').textContent = `${$('x').value} mm`; $('yNow').textContent = `${Math.round($('y').value)} mm`;
   view.setModel(placed, !!misfit);
@@ -98,22 +130,28 @@ function refresh() {
 function notes(list) { $('notes').replaceChildren(...list.map(([t, bad]) => Object.assign(document.createElement('p'), { className: `note${bad ? ' bad' : ''}`, textContent: t }))); }
 
 // ---- Settings ----
+const ranges = [];
 for (const [key, label, step] of FIELDS) {
-  const [lo, hi] = LIMITS[key] ?? (key === 'temp' ? [printer.minTemp, printer.maxTemp] : [5, printer.maxSpeed]);
+  const range = () => LIMITS[key] ?? (key === 'temp' ? [printer.minTemp, printer.maxTemp] : [5, printer.maxSpeed]);
   const l = document.createElement('label');
   l.textContent = label;
-  const i = Object.assign(document.createElement('input'), { type: 'number', id: `s-${key}`, min: lo, max: hi, step, inputMode: 'decimal' });
-  i.onchange = () => { const v = i.valueAsNumber; settings[key] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : printer.defaults[key]; showSettings(); refresh(); };
+  const i = Object.assign(document.createElement('input'), { type: 'number', id: `s-${key}`, step, inputMode: 'decimal' });
+  i.onchange = () => { const [lo, hi] = range(); const v = i.valueAsNumber; settings[key] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : printer.defaults[key]; showSettings(); refresh(); };
   l.append(i);
+  ranges.push(() => { [i.min, i.max] = range(); });
   $('fields').append(l);
 }
 document.querySelectorAll('[data-infill]').forEach((b) => (b.onclick = () => { settings.infill = +b.dataset.infill; showSettings(); refresh(); }));
 $('reset').onclick = () => { settings = { ...printer.defaults }; showSettings(); refresh(); };
+$('raft').onchange = () => { settings.raft = $('raft').checked ? 1 : 0; showSettings(); refresh(); };
 function showSettings() {
+  ranges.forEach((f) => f());
+  $('raft').checked = !!settings.raft;
   for (const [k] of FIELDS) $(`s-${k}`).value = settings[k];
   document.querySelectorAll('[data-infill]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.infill === settings.infill));
   remember();
 }
+showPrinter();
 showSettings();
 
 // ---- Slicing ----
@@ -163,8 +201,8 @@ $('showLayers').onclick = () => show('layers');
 $('layer').oninput = () => show('layers');
 
 // ---- Saving ----
-/** The K10 only reads names made of plain letters and numbers. */
-function shortName(s) { return s.normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').slice(0, 20) || 'model'; }
+/** The K10 only reads names made of plain letters and numbers, and the Tina2C needs short ones. */
+function shortName(s) { return s.normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').slice(0, printer.nameLength) || 'model'; }
 $('name').onchange = () => { $('name').value = shortName($('name').value); };
 $('save').onclick = async () => {
   const file = `${shortName($('name').value)}.gcode`;

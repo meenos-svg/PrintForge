@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseStl, place, rotate90, boundsOf, StlError } from '../slicer/stl.js';
 import { slice, checkFit, advise, SliceError, KIND } from '../slicer/slicer.js';
 import { audit } from '../slicer/gcode.js';
-import { K10, cleanSettings } from '../slicer/printers.js';
+import { K10, TINA2C, RAFT, cleanSettings } from '../slicer/printers.js';
 import { box, dumbbell, sphere, torus, join, flip, toStl, toTextStl } from './shapes.mjs';
 
 const FIL = Math.PI * 0.875 ** 2;
@@ -148,4 +148,45 @@ test('reads both kinds of STL and refuses other files', () => {
   assert.throws(() => parseStl(new TextEncoder().encode('hello there, this is not a model at all').buffer), StlError);
   assert.throws(() => parseStl(new ArrayBuffer(4)), StlError);
   assert.deepEqual(boundsOf(rotate90(m, 'x')).size.map(Math.round), [3, 5, 4]);
+});
+
+const tina = (m, s = {}, cx = 50, cy = 50) => slice(place(m, 1, cx, cy), s, { printer: TINA2C });
+const code = (r) => r.gcode.split('\n').map((l) => l.split(';')[0].trim()).filter(Boolean);
+
+test('Tina2C files name the printer first and start and end like the ones it already printed', () => {
+  const r = tina(box(20, 20, 10));
+  assert.equal(r.gcode.split('\n')[0], ';MachineType:TINA2C');
+  const g = code(r);
+  assert.deepEqual(g.slice(0, 25), ['M203 Z15', 'M104 S150', 'G28 Z', 'G28 X Y', 'G1 X55 Y55 F1000', 'G29', 'M107', 'G90', 'M82', 'G1 X-6 Y0 F6000', 'G1 Z0 F2000', 'M109 S215', 'G92 E0', 'G1 E20 F200', 'M400', 'G92 E0', 'G1 E-3 F1800', 'G12', 'G1 Z3', 'M203 Z5', 'G21', 'G90', 'M82', 'G92 E0', 'M204 S500']);
+  assert.deepEqual(g.slice(-9), ['M104 S0', 'M140 S0', 'M107', 'G92 E0', 'G0 E-1 F300', 'G28 X', 'G28 Z F300', 'G1 Y60 F1000', 'M84']);
+  assert.ok(g.includes('M104 S200'));
+  assert.deepEqual(audit(r.gcode, TINA2C).problems, []);
+  assert.ok(audit(r.gcode.replace('G29', 'G29\nM190 S50'), TINA2C).problems.length);
+  assert.ok(audit(r.gcode.replace(';LAYER:3\n', ';LAYER:3\nG1 X-6 Y20\n'), TINA2C).problems.length);
+});
+
+test('the two printers never get each other\'s files', () => {
+  assert.doesNotMatch(run(box(10, 10, 5)).gcode, /MachineType|G29|G12|M140/);
+  assert.ok(audit(tina(box(10, 10, 5)).gcode, K10).problems.length);
+});
+
+for (const [who, printer, go] of [['Tina2C', TINA2C, tina], ['K10', K10, (m, s, x, y) => run(m, { ...s, raft: 1 }, x, y)]]) test(`${who}: the part sits just above its raft and the raft reaches all round`, () => {
+  const r = go(box(20, 20, 10));
+  assert.deepEqual(r.preview.slice(0, 4).map((l) => l.z), RAFT.map((l) => l.z));
+  assert.ok(Math.abs(r.preview[4].z - (1.1 + printer.raftGap + 0.2)) < 1e-6);
+  assert.ok(Math.abs(r.preview.at(-1).z - (1.1 + printer.raftGap + 10)) < 0.11);
+  const raft = moves(r).filter((m) => m[4] === KIND.RAFT);
+  for (const i of [0, 1]) { assert.ok(Math.abs(Math.min(...raft.map((m) => m[i])) - 35) < 0.2); assert.ok(Math.abs(Math.max(...raft.map((m) => m[i])) - 65) < 0.2); }
+  // Under the part the top of the raft has no gaps wider than a line.
+  const top = moves(r).filter((m) => m[5] === 1.1);
+  const len = top.reduce((a, m) => a + Math.hypot(m[2] - m[0], m[3] - m[1]), 0);
+  near(len * 0.355, 26.4 ** 2, 8, 'raft cover mm2');
+});
+
+test('a raft fits a ring, two loose feet and the biggest part, and says no past that', () => {
+  assert.ok(tina(torus(15, 5)).layers > 10);
+  assert.ok(tina(join(box(8, 8, 5), box(8, 8, 5, [40, 0, 0]))).layers > 10);
+  assert.ok(tina(box(87, 87, 3)).layers > 5);
+  assert.throws(() => tina(box(92, 20, 3)), /with its raft/);
+  assert.throws(() => tina(box(20, 20, 3), {}, 14, 50), /raft/);
 });

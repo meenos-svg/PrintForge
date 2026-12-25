@@ -1,5 +1,5 @@
 // Keeps a copy of the whole app so it opens with no internet. Online, it always asks for the newest first.
-const STORE = 'printforge-2';
+const STORE = 'printforge-4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'save.js', 'viewer.js', 'worker.js', 'manifest.webmanifest',
   'slicer/slicer.js', 'slicer/region.js', 'slicer/gcode.js', 'slicer/printers.js', 'slicer/stl.js',
   'fonts/space_grotesk.ttf', 'fonts/inter.ttf', 'icons/icon-192.png', 'icons/icon-512.png', 'models/scraper.stl'];

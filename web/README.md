@@ -39,7 +39,7 @@ When you change a file, raise the number in `STORE` at the top of `sw.js`, so in
 
 ## Not in yet
 
-- Raft and supports
+- Supports
 - Filling the hairline gap that can be left inside walls under about 2.5 mm thick
-- Tina2C: needs its start G-code from a file that already prints on one
+- A real print on the Tina2C. Its heat, start, end and raft are copied from files its own app printed, but PrintForge hasn't printed on one yet
 - The part maker and AI from the Android app

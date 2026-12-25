@@ -73,17 +73,18 @@ export function num(v, places) {
 export function audit(gcode, printer) {
   const bad = [];
   const say = (m) => { if (!bad.includes(m)) bad.push(m); };
-  let relative = false, x = 0, y = 0, z = 0, heated = false, homed = false;
+  let relative = false, x = 0, y = 0, z = 0, heated = false, homed = false, speed = 0, printing = false;
   const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, maxZ: 0 };
   let topSpeed = 0;
   for (const line of gcode.split('\n')) {
+    if (line.startsWith(';LAYER_CHANGE')) printing = true;
     const c = line.split(';')[0].trim();
     if (!c) continue;
     const word = c.split(/\s+/)[0];
-    if (['M140', 'M190', 'M141', 'M191'].includes(word)) say(`${word} asks for a heater this printer doesn't have`);
+    if (['M140', 'M190', 'M141', 'M191'].includes(word) && !(c === 'M140 S0' && printer.parkX)) say(`${word} asks for a heater this printer doesn't have`);
     if (word === 'M104' || word === 'M109') {
       const t = +/S(-?[\d.]+)/.exec(c)?.[1];
-      if (!(t === 0 || (t >= printer.minTemp && t <= printer.maxTemp))) say(`nozzle temperature ${t} is outside ${printer.minTemp}-${printer.maxTemp}`);
+      if (!(t === 0 || (word === 'M104' && t === printer.preheat) || (t >= printer.minTemp && t <= printer.maxTemp))) say(`nozzle temperature ${t} is outside ${printer.minTemp}-${printer.maxTemp}`);
       if (word === 'M109') heated = true;
     }
     if (word === 'G28') homed = true;
@@ -92,14 +93,20 @@ export function audit(gcode, printer) {
     if (word !== 'G0' && word !== 'G1') continue;
     if (/NaN|Infinity|undefined/.test(c)) say('a move has a broken number');
     const get = (k) => { const m = new RegExp(`${k}(-?[\\d.]+)`).exec(c); return m ? +m[1] : null; };
+    if (/F0*(\.0*)?$/.test(c)) say('a move has no speed');
     const nx = get('X'), ny = get('Y'), nz = get('Z'), e = get('E'), f = get('F');
-    if (f) { const lim = nx === null && ny === null && nz !== null ? 10 : printer.maxSpeed; if (f / 60 > lim + 0.01) say(`speed ${f / 60} mm/s is too fast`); topSpeed = Math.max(topSpeed, f / 60); }
+    if (f) speed = f / 60;
+    const kind = nx === null && ny === null ? (nz !== null ? 'z' : 'e') : e !== null ? 'print' : 'travel';
+    // The Tina2C's own start raises its height limit to 15 mm/s and lets the printer hold the move to that.
+    const lim = kind === 'z' ? (printing ? 10 : Math.max(10, printer.maxTravel)) : kind === 'travel' ? printer.maxTravel : printer.maxSpeed;
+    if (speed > lim + 0.01) say(`speed ${speed} mm/s is too fast`);
+    if (kind !== 'z') topSpeed = Math.max(topSpeed, speed);
     if (nx !== null) x = relative ? x + nx : nx;
     if (ny !== null) y = relative ? y + ny : ny;
     if (nz !== null) z = relative ? z + nz : nz;
     if (!homed) say('a move comes before homing');
     if (e !== null && e > 0 && !heated) say('plastic is pushed before the nozzle is hot');
-    if (x < 0 || x > printer.bedX || y < 0 || y > printer.bedY) say('a move goes off the bed');
+    if ((nx !== null || ny !== null) && (x < (printing ? 0 : printer.parkX ?? 0) || x > printer.bedX || y < 0 || y > printer.bedY)) say('a move goes off the bed');
     if (z < 0 || z > printer.maxHeight + 5.01) say('a move goes too high or below the bed');
     box.minX = Math.min(box.minX, x); box.maxX = Math.max(box.maxX, x);
     box.minY = Math.min(box.minY, y); box.maxY = Math.max(box.maxY, y); box.maxZ = Math.max(box.maxZ, z);

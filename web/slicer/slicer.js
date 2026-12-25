@@ -1,22 +1,30 @@
 import { Region, SkinGrid, cutMesh, scanlines, signedArea } from './region.js';
 import { Writer, audit, num } from './gcode.js';
-import { K10, cleanSettings } from './printers.js';
+import { K10, RAFT, RAFT_REACH, cleanSettings } from './printers.js';
 import { boundsOf } from './stl.js';
 
 /** Something the person can fix, worded for them. */
 export class SliceError extends Error {}
 
-export const KIND = { OUTER: 0, INNER: 1, SPARSE: 2, SOLID: 3 };
+export const KIND = { OUTER: 0, INNER: 1, SPARSE: 2, SOLID: 3, RAFT: 4 };
+
+/** The biggest part that fits, and how close to the edges it can go. */
+export function room(printer, raft) {
+  const more = raft ? RAFT_REACH : 0, side = printer.edgeMargin + more, front = printer.minPartY + more;
+  return { side, front, x: printer.bedX - 2 * side, y: printer.bedY - front - side, z: printer.maxHeight - (raft ? raftHeight(printer) : 0) };
+}
+const raftHeight = (printer) => RAFT[RAFT.length - 1].z + printer.raftGap;
 
 /** Checks that need no slicing, so the page can show them straight away. */
-export function checkFit(b, printer = K10) {
+export function checkFit(b, printer = K10, raft = printer.defaults.raft) {
   const [w, d, h] = b.size;
-  const m = printer.edgeMargin;
-  if (w > printer.bedX - 2 * m || d > printer.bedY - printer.minPartY - m) return `Too big: ${w.toFixed(0)} × ${d.toFixed(0)} mm. The most that fits is ${printer.bedX - 2 * m} × ${printer.bedY - printer.minPartY - m} mm. Make it smaller or turn it.`;
-  if (h > printer.maxHeight) return `Too tall: ${h.toFixed(0)} mm. The most that fits is ${printer.maxHeight} mm.`;
+  const r = room(printer, raft), m = r.side;
+  const why = raft ? ' with its raft' : '';
+  if (w > r.x || d > r.y) return `Too big: ${w.toFixed(0)} × ${d.toFixed(0)} mm. The most that fits${why} is ${Math.floor(r.x)} × ${Math.floor(r.y)} mm. Make it smaller or turn it.`;
+  if (h > r.z) return `Too tall: ${h.toFixed(0)} mm. The most that fits${why} is ${Math.floor(r.z)} mm.`;
   if (h < 0.2 || w < 1 || d < 1) return 'Too small to print. Make it bigger.';
-  if (b.min[0] < m - 0.01 || b.max[0] > printer.bedX - m + 0.01 || b.max[1] > printer.bedY - m + 0.01) return 'Part of it hangs off the bed. Move it back on.';
-  if (b.min[1] < printer.minPartY - 0.01) return 'Too close to the front. The printer draws its two starting lines there.';
+  if (b.min[0] < m - 0.01 || b.max[0] > printer.bedX - m + 0.01 || b.max[1] > printer.bedY - m + 0.01) return `${raft ? 'Part of it, or its raft,' : 'Part of it'} hangs off the bed. Move it back on.`;
+  if (b.min[1] < r.front - 0.01) return printer.minPartY > printer.edgeMargin ? 'Too close to the front. The printer draws its two starting lines there.' : 'Too close to the front. Move it back.';
   return null;
 }
 
@@ -46,10 +54,12 @@ export function advise(tris) {
 export function slice(tris, input = {}, { name = 'model', printer = K10, onProgress = () => {} } = {}) {
   const s = cleanSettings(input, printer);
   const b = boundsOf(tris);
-  const misfit = checkFit(b, printer);
+  const misfit = checkFit(b, printer, s.raft);
   if (misfit) throw new SliceError(misfit);
   const height = b.max[2] - b.min[2];
-  const h = s.layerHeight, h0 = s.firstLayerHeight;
+  const h = s.layerHeight;
+  // On a raft the first layer needn't squash onto the bed, so it's an ordinary one.
+  const h0 = s.raft ? h : s.firstLayerHeight, lift = s.raft ? raftHeight(printer) : 0;
   const count = 1 + Math.max(0, Math.ceil((height - h0) / h - 0.5 - 1e-6));
   const top = (i) => h0 + i * h;
   const planes = Array.from({ length: count }, (_, i) => b.min[2] + Math.min(i === 0 ? h0 / 2 : top(i) - h / 2, height - 0.001));
@@ -65,6 +75,8 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   const deepest = firstLine.w / 2 + s.walls * firstLine.step + firstLine.w / 4;
   const region = new Region(box, deepest);
   const skin = new SkinGrid(box);
+
+  const footprint = s.raft ? cuts[0].slice() : null;
 
   // Skins need the layers above and below, so work out outlines a few layers ahead of the printing.
   const solid = new Array(count), plans = new Array(count);
@@ -82,11 +94,28 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   };
 
   const w = new Writer(s, printer);
-  w.raw(...printer.startGcode(s.temp), `M204 S${s.acceleration}`);
-  w.x = 10; w.y = 3.5; w.z = 1;
-  w.filament = 18;
-  w.seconds = 90;
+  const firstTemp = Math.min(printer.maxTemp, s.temp + (printer.firstLayerExtraTemp ?? 0));
+  w.raw(...printer.startGcode(firstTemp), `M204 S${s.acceleration}`);
+  [w.x, w.y, w.z] = printer.startAt;
+  w.filament = printer.priming;
+  w.seconds = printer.warmUp;
   const preview = [];
+  let printed = 0;
+  // Everything a new layer needs before its first line, for raft and part alike.
+  const startLayer = (z, first) => {
+    w.raw(';LAYER_CHANGE', `;Z:${num(z, 3)}`, `;LAYER:${printed}`);
+    w.retract();
+    w.zeroE();
+    // Cross the bed a little high, then come down, as the maker's files do.
+    if (printed === 0 && printer.approachZ) { w.moveZ(printer.approachZ); w.travel(first[0], first[1]); }
+    w.moveZ(z);
+    if (printed === 1) {
+      if (s.fan > 0) w.raw(`M106 S${Math.round((s.fan * 255) / 100)}`);
+      if (firstTemp !== s.temp) w.raw(`M104 S${s.temp}`);
+    }
+    printed++;
+  };
+  if (s.raft) printRaft(footprint, box, s, w, startLayer, preview);
   let emptyLayers = 0;
 
   for (let i = 0; i < count; i++) {
@@ -101,11 +130,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
 
     const jobs = layerJobs(p, l, i, s, skin, sparse, w);
     const v = coolSpeed(jobs, i, s);
-    w.raw(';LAYER_CHANGE', `;Z:${num(top(i), 3)}`, `;LAYER:${i}`);
-    w.retract();
-    w.zeroE();
-    w.moveZ(top(i));
-    if (i === 1 && s.fan > 0) w.raw(`M106 S${Math.round((s.fan * 255) / 100)}`);
+    startLayer(top(i) + lift, jobs[0].pts[0]);
     const shown = [];
     let lastKind = -1;
     for (const job of jobs) {
@@ -117,17 +142,18 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
         shown.push(a[0], a[1], c[0], c[1], job.kind);
       }
     }
-    preview.push({ z: top(i), moves: new Float32Array(shown) });
+    preview.push({ z: top(i) + lift, moves: new Float32Array(shown) });
   }
   if (!preview.length) throw new SliceError('Nothing came out. The walls of this model may be thinner than 0.4 mm. Try making it bigger.');
   w.raw(...printer.endGcode());
 
   const grams = (w.filament * filamentArea * printer.filamentDensity) / 1000;
   const head = [
+    ...(printer.header?.({ seconds: w.seconds, filament: w.filament, temp: s.temp, infill: s.infill, layerHeight: h, min: [b.min[0], b.min[1], 0], max: [b.max[0], b.max[1], height + lift] }) ?? []),
     '; made by PrintForge Web',
     `; printer: ${printer.name}`,
     `; model: ${name.replace(/[^\x20-\x7e]/g, '')}`,
-    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s`,
+    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s${s.raft ? ', raft' : ''}`,
     `; filament: ${(w.filament / 1000).toFixed(2)} m, ${grams.toFixed(2)} g`,
     `; estimated time: ${formatTime(w.seconds)}`,
   ];
@@ -136,6 +162,42 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   if (check.problems.length) throw new Error(`Safety check stopped this file: ${check.problems.join('; ')}.`);
   onProgress(1);
   return { gcode, preview, seconds: w.seconds, grams, metres: w.filament / 1000, layers: count, emptyLayers, settings: s, box: check.box };
+}
+
+/** Prints the throwaway base: an edge line, then lines across it, for each raft layer. */
+function printRaft(footprint, box, s, w, startLayer, preview) {
+  const pad = RAFT_REACH + 0.5;
+  const around = new Region({ minX: box.minX - pad, maxX: box.maxX + pad, minY: box.minY - pad, maxY: box.maxY + pad }, pad);
+  if (!around.load(footprint)) throw new SliceError('Nothing flat touches the bed, so it has nothing to stand on. Turn the model.');
+  for (const r of RAFT) {
+    const v = Math.min(r.speed, s.speed), perMm = r.perMm * s.flow;
+    const jobs = around.loopsAt(-r.out).map((loop) => [...loop, loop[0]]);
+    const pool = scanlines(around.loopsAt(-(r.out - r.w * 0.6)), r.step, r.angle).map(([, x0, y0, x1, y1]) => [[x0, y0], [x1, y1]]);
+    let at = jobs[jobs.length - 1][0];
+    while (pool.length) {
+      let bi = 0, bd = Infinity, flip = false;
+      pool.forEach(([p, q], n) => {
+        const d0 = (p[0] - at[0]) ** 2 + (p[1] - at[1]) ** 2, d1 = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2;
+        if (d0 < bd) { bd = d0; bi = n; flip = false; }
+        if (d1 < bd) { bd = d1; bi = n; flip = true; }
+      });
+      const job = pool.splice(bi, 1)[0];
+      if (flip) job.reverse();
+      jobs.push(job);
+      at = job[1];
+    }
+    startLayer(r.z, jobs[0][0]);
+    w.raw(';TYPE:Support material');
+    const shown = [];
+    for (const pts of jobs) {
+      w.travel(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k++) {
+        w.extrude(pts[k][0], pts[k][1], perMm, v);
+        shown.push(pts[k - 1][0], pts[k - 1][1], pts[k][0], pts[k][1], KIND.RAFT);
+      }
+    }
+    preview.push({ z: r.z, moves: new Float32Array(shown) });
+  }
 }
 
 /** Marks where the fill may be sparse: solid here and in every skin layer above and below. */
@@ -230,7 +292,7 @@ function fillJobs(jobs, loops, l, i, s, skin, sparse, at) {
 
 /** Tiny layers print slower so each one can set before the next lands on it. */
 function coolSpeed(jobs, i, s) {
-  if (i === 0) return s.speed;
+  if (i === 0) return s.raft ? Math.min(s.speed, 20) : s.speed;
   let len = 0;
   for (const j of jobs) for (let k = 1; k < j.pts.length; k++) len += Math.hypot(j.pts[k][0] - j.pts[k - 1][0], j.pts[k][1] - j.pts[k - 1][1]);
   const want = len / s.minLayerSeconds;
