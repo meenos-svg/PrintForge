@@ -61,7 +61,7 @@ export class Viewer {
       add([x, 0, -0.05], [x, p.bedY, -0.05], k); add([0, y, -0.05], [p.bedX, y, -0.05], k);
     }
     const c = [0.22, 0.74, 0.97];
-    add([10, 2, 0], [90, 2, 0], c); add([10, 3.5, 0], [90, 3.5, 0], c); // where the starting lines go
+    if (!this.printer.parkX) { add([10, 2, 0], [90, 2, 0], c); add([10, 3.5, 0], [90, 3.5, 0], c); } // where the starting lines go
     return new Float32Array(v);
   }
 
