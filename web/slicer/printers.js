@@ -102,11 +102,10 @@ export const K10 = {
 };
 
 // Tina2C (HEPHI3D / Entina): start and end G-code, heat, speeds and raft are copied from files its own app
-// made and printed (Dec 2026). It measures the bed (G29) and wipes the nozzle (G12) before every print.
+// made and printed (Dec 2026). A 10 mm test cube from this app came out clean the same month. It measures the bed (G29) and wipes the nozzle (G12) before every print.
 export const TINA2C = {
   id: 'tina2c',
   name: 'Tina2C',
-  untested: true,
   bedX: 100,
   bedY: 100,
   maxHeight: 95,
