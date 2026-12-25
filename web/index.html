@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PrintForge</title>
+<meta name="claude:search" content="A small 3D printing slicer that runs in the browser. Open an STL model, see it on the bed of an EasyThreed K10 mini printer, slice it with settings that already work, look through the layers, and save a G-code file for the TF card. Dark screen with an orange model on a grid.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Open a 3D model, slice it for your mini printer, save it to the card.">
+<meta name="theme-color" content="#0d1117">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="icons/icon-192.png" alt="" width="36" height="36">
+  <h1>PrintForge</h1>
+  <label class="printer">Printer <select id="printer"></select></label>
+</header>
+<main>
+  <section class="stage" aria-label="Print bed">
+    <canvas id="view" tabindex="0" aria-label="The model on the print bed. Drag to look around, pinch or scroll to zoom."></canvas>
+    <div id="empty" class="empty">
+      <p class="big">Open a model to start</p>
+      <p>Pick an STL file, or drop one here.</p>
+    </div>
+    <div id="layers" class="layers" hidden>
+      <label for="layer">Layer <output id="layerNow"></output></label>
+      <input type="range" id="layer" min="1" value="1">
+    </div>
+    <div class="viewtabs" id="viewtabs" hidden role="group" aria-label="What to show">
+      <button id="showModel" aria-pressed="true">Model</button>
+      <button id="showLayers" aria-pressed="false">Layers</button>
+    </div>
+  </section>
+  <section class="panel" aria-label="Steps">
+    <div class="step">
+      <h2>Model</h2>
+      <button id="open" class="main">Open an STL</button>
+      <input type="file" id="file" hidden>
+      <div class="row"><button data-sample="cube">Test cube</button><button data-sample="scraper">Bed scraper</button></div>
+      <p id="fileInfo" class="info" hidden></p>
+    </div>
+    <div class="step" id="fit" hidden>
+      <h2>Fit it on the bed</h2>
+      <label class="slide">Size <output id="scaleNow"></output><input type="range" id="scale" min="10" max="300" step="1" value="100"></label>
+      <div class="row three"><button id="rx">Tip forward</button><button id="ry">Tip sideways</button><button id="rz">Spin</button></div>
+      <label class="slide">Left to right <output id="xNow"></output><input type="range" id="x" min="0" max="100" value="50"></label>
+      <label class="slide">Front to back <output id="yNow"></output><input type="range" id="y" min="0" max="100" value="50"></label>
+      <button id="centre">Put it back in the middle</button>
+    </div>
+    <div class="step" id="settings" hidden>
+      <h2>How it prints</h2>
+      <div class="choices" role="group" aria-label="Inside fill">
+        <button data-infill="15" aria-pressed="true">Light<small>15% fill</small></button>
+        <button data-infill="40" aria-pressed="false">Strong<small>40% fill</small></button>
+        <button data-infill="100" aria-pressed="false">Solid<small>100% fill</small></button>
+      </div>
+      <details>
+        <summary>More settings</summary>
+        <div class="grid" id="fields"></div>
+        <button id="reset">Back to the settings that work</button>
+      </details>
+    </div>
+    <div class="step" id="go" hidden>
+      <div id="notes" aria-live="polite"></div>
+      <button id="slice" class="main">Slice it</button>
+      <progress id="progress" max="1" value="0" hidden></progress>
+      <div id="result" hidden>
+        <dl><div><dt>Time</dt><dd id="rTime"></dd></div><div><dt>Plastic</dt><dd id="rGrams"></dd></div><div><dt>Filament</dt><dd id="rMetres"></dd></div></dl>
+        <label class="name">File name <input id="name" maxlength="20" autocomplete="off" spellcheck="false"></label>
+        <button id="save" class="main">Save to the card</button>
+        <ol class="after"><li>Eject the card and put it in the printer.</li><li>Clear the bed, then press the play button once.</li><li>Stay close and watch the first layer. The nozzle is hot enough to burn.</li></ol>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="drop" hidden>Drop it anywhere</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
