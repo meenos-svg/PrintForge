@@ -35,10 +35,28 @@ $('printer').value = printer.id;
 const view = new Viewer($('view'), printer);
 $('printer').onchange = (e) => { printer = PRINTERS.find((p) => p.id === e.target.value); recall(); view.setPrinter(printer); showPrinter(); showSettings(); if (base) centre(); refresh(); };
 function showPrinter() {
+  fillGuide();
   $('after').replaceChildren(...[...printer.after, 'Stay close and watch the first layer. The nozzle is hot enough to burn.'].map((t) => Object.assign(document.createElement('li'), { textContent: t })));
   $('untested').hidden = !printer.untested;
   $('name').maxLength = printer.nameLength;
   $('name').value = shortName($('name').value);
+}
+
+// ---- The how-to ----
+const guide = $('guide');
+document.querySelectorAll('[data-guide]').forEach((b) => (b.onclick = () => { guide.showModal(); guide.querySelector('.guidebody').scrollTop = 0; }));
+$('guideClose').onclick = $('guideDone').onclick = () => guide.close();
+guide.onclick = (e) => { if (e.target === guide) guide.close(); }; // a click outside the box
+function fillGuide() {
+  const el = (tag, textContent) => Object.assign(document.createElement(tag), { textContent });
+  guide.querySelector('[data-printer]').textContent = printer.name;
+  for (const k of ['print', 'off']) guide.querySelector(`[data-list=${k}]`).replaceChildren(...printer.guide[k].map((t) => el('li', t)));
+  guide.querySelector('[data-list=fixes]').replaceChildren(...[
+    ['I need to stop it', printer.guide.stop],
+    ["It won't stick to the bed", 'Stop the print. Wipe the bed clean once it is cool, then try again. Turning on "Print on a raft" helps too.'],
+    ['Parts droop or look stringy', 'Something was printing in mid-air. Tip the model so a different side is down, or pick a simpler one.'],
+    ['The printer does not see my file', 'Save it straight onto the card, not in a folder, and keep the name short with only letters and numbers.'],
+  ].flatMap(([q, a]) => [el('dt', q), el('dd', a)]));
 }
 
 // ---- Opening a model ----

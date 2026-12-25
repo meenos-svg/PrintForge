@@ -16,6 +16,7 @@
 <header>
   <img src="icons/icon-192.png" alt="" width="36" height="36">
   <h1>PrintForge</h1>
+  <button data-guide>Help</button>
   <label class="printer">Printer <select id="printer"></select></label>
 </header>
 <main>
@@ -40,6 +41,7 @@
       <button id="open" class="main">Open an STL</button>
       <input type="file" id="file" hidden>
       <div class="row"><button data-sample="cube">Test cube</button><button data-sample="scraper">Bed scraper</button></div>
+      <button data-guide id="guideFirst">New here? How to use it</button>
       <p id="fileInfo" class="info" hidden></p>
     </div>
     <div class="step" id="fit" hidden>
@@ -78,6 +80,56 @@
     </div>
   </section>
 </main>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="guidehead"><h2 id="guideTitle">How to use PrintForge</h2><button id="guideClose">Close</button></div>
+  <div class="guidebody">
+    <p><strong>First print ever?</strong> Press <strong>Test cube</strong> and start at step 3. It takes about 12 minutes, and you'll know everything works.</p>
+    <p>You're set up for the <strong data-printer></strong>. If that's not your printer, change it at the top of the page first.</p>
+
+    <h3>1. Find something to print</h3>
+    <p>Lots of people share free models. Two good places to look:</p>
+    <p class="links"><a href="https://www.printables.com" target="_blank" rel="noopener">Printables</a> <a href="https://www.thingiverse.com" target="_blank" rel="noopener">Thingiverse</a></p>
+    <ul>
+      <li>Download the file that ends in <strong>.stl</strong>. That's the only kind this app opens.</li>
+      <li>If you get a .zip, open it and drag the .stl file out into Downloads.</li>
+      <li>Never use a ready-made .gcode file from a website. It was made for a different printer.</li>
+    </ul>
+    <p>Easy ones have a flat bottom, nothing sticking out in mid-air, and photos from people who printed it. Try searching for "no supports".</p>
+
+    <h3>2. Open it</h3>
+    <p>Press <strong>Open an STL</strong> and pick your file from Downloads.</p>
+
+    <h3>3. Fit it on the bed</h3>
+    <ul>
+      <li>If it turns red, it doesn't fit. Make it smaller or move it.</li>
+      <li>Use the Tip buttons until the flattest side is down.</li>
+      <li>Drag the picture to look around it.</li>
+    </ul>
+
+    <h3>4. Slice it</h3>
+    <p>Pick <strong>Light</strong> for most things, or <strong>Strong</strong> if it has to take some use. Then press <strong>Slice it</strong>. Slicing turns the model into thin layers the printer can follow. You'll see how long the print will take before you start.</p>
+
+    <h3>5. Save it to the card</h3>
+    <p>Put the printer's card in your computer. Press <strong>Save to the card</strong> and pick the card, not a folder inside it. Then eject the card before you pull it out.</p>
+
+    <h3>6. Print it</h3>
+    <ul data-list="print"></ul>
+
+    <h3>7. Take it off</h3>
+    <ul data-list="off"></ul>
+
+    <h3>If something goes wrong</h3>
+    <dl class="fixes" data-list="fixes"></dl>
+
+    <h3>Stay safe</h3>
+    <ul>
+      <li>The nozzle gets over 200°C (400°F). Don't touch it, even just after a print.</li>
+      <li>Keep fingers, hair and sleeves away while it's moving.</li>
+      <li>Don't leave it running when you're asleep or out.</li>
+    </ul>
+    <button id="guideDone" class="main">Got it</button>
+  </div>
+</dialog>
 <div id="drop" hidden>Drop it anywhere</div>
 <script type="module" src="app.js"></script>
 </body>

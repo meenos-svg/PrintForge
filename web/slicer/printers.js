@@ -33,6 +33,17 @@ export const K10 = {
   startAt: [10, 3.5, 1],
   warmUp: 90,
   after: ['Eject the card and put it in the printer.', 'Clear the bed, then press the play button once.'],
+  guide: {
+    print: [
+      'Put the card in the printer and make sure the bed is empty.',
+      'Press the play button once. It heats up for a few minutes before it moves.',
+      'It prints the newest file on the card. Delete old print files so there is no mix-up.',
+      'It draws two lines along the front first. That is normal.',
+      'Watch the first layer. The lines should lie flat and stick.',
+    ],
+    off: ['Wait a few minutes for it to cool.', 'Slide a thin scraper flat under one corner and lift gently. Do not dig into the bed.', 'No scraper? Print one: press Bed scraper on the main page.'],
+    stop: 'Hold the play button for 3 seconds to cancel. Pressing it once only pauses.',
+  },
   nozzleDiameter: 0.4,
   filamentDiameter: 1.75,
   filamentDensity: 1.24,
@@ -110,6 +121,17 @@ export const TINA2C = {
   parkX: -6, // it heats and wipes the nozzle just off the left edge
   approachZ: 0.5,
   after: ['Eject the card and put it in the printer.', 'Clear the bed. On the printer, pick Print from TF, then this file.'],
+  guide: {
+    print: [
+      'Put the card in the printer and make sure the bed is empty.',
+      'On its screen pick Print from TF, then your file.',
+      'It taps around the bed, heats up and wipes the nozzle first. That takes a few minutes.',
+      'It prints a flat base, called a raft, before your model. That is normal.',
+      'Watch the first layer. The lines should lie flat and stick.',
+    ],
+    off: ['Wait a few minutes for it to cool.', 'Take the black sheet off and bend it gently. The print pops loose.', 'Peel the flat base off the bottom, then put the sheet back.'],
+    stop: 'Stop the print from the menu on its screen, or switch the printer off.',
+  },
   nozzleDiameter: 0.4,
   filamentDiameter: 1.75,
   filamentDensity: 1.24,
