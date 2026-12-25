@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseStl, place, rotate90, boundsOf, StlError } from '../slicer/stl.js';
-import { slice, checkFit, advise, SliceError, KIND } from '../slicer/slicer.js';
+import { slice, timeRange, checkFit, advise, SliceError, KIND } from '../slicer/slicer.js';
 import { audit } from '../slicer/gcode.js';
 import { K10, TINA2C, RAFT, cleanSettings } from '../slicer/printers.js';
 import { box, dumbbell, sphere, torus, join, flip, toStl, toTextStl } from './shapes.mjs';
@@ -189,4 +189,9 @@ test('a raft fits a ring, two loose feet and the biggest part, and says no past 
   assert.ok(tina(box(87, 87, 3)).layers > 5);
   assert.throws(() => tina(box(92, 20, 3)), /with its raft/);
   assert.throws(() => tina(box(20, 20, 3), {}, 14, 50), /raft/);
+});
+
+test('the K10 shows a time range that covers how long it really took', () => {
+  assert.equal(timeRange(660, K10), '11 min to 20 min');
+  assert.equal(timeRange(720, TINA2C), '12 min');
 });
