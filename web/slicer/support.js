@@ -83,7 +83,45 @@ export function thicken(region, width) {
   return true;
 }
 
-export const SUPPORT = { cell: 0.3, beside: 0.6, spread: 0.6, gap: 0.2, spacing: 2, roof: 0.8, ledge: 1.6, ledgeArea: 12, tall: 10, stout: 1.2 };
+export const SUPPORT = { cell: 0.3, beside: 1, spread: 0.6, gap: 0.3, rest: 0.2, spacing: 2, roof: 0.8, ledge: 1.6, ledgeArea: 12, tall: 10, stout: 1.2, leg: 1.5, tallLeg: 2, reach: 7, foot: 0.6 };
+
+/**
+ * Turns a block of props into a table: full width where it touches the part, then narrowing on the way down to slim legs.
+ * `top` is what's standing on this layer. Returns what has to stand on the layer below to hold it up.
+ * `open` marks spots with a clear drop to the bed, where legs go first so they don't scar the part.
+ */
+function taper(top, legs, open, tall, cols, rows, cell, step) {
+  const size = top.length, away = new Float32Array(size).fill(Infinity), owner = new Int32Array(size), leg = Math.ceil(SUPPORT.tallLeg / cell);
+  const reach = SUPPORT.reach / cell, near = [[1, 1], [-1, 1], [cols, 1], [-cols, 1], [cols + 1, Math.SQRT2], [cols - 1, Math.SQRT2], [1 - cols, Math.SQRT2], [-cols - 1, Math.SQRT2]];
+  const spread = (from) => { // walking distance to the nearest leg, staying on the props
+    let edge = from;
+    while (edge.length) {
+      const next = [];
+      for (const i of edge) for (const [d, w] of near) {
+        const q = i + d;
+        if (q >= 0 && q < size && top[q] && away[i] + w < away[q] - 1e-4) { away[q] = away[i] + w; owner[q] = owner[i]; next.push(q); }
+      }
+      edge = next;
+    }
+  };
+  const kept = legs.filter((i) => top[i]);
+  kept.forEach((i) => { away[i] = 0; owner[i] = i; });
+  spread(kept);
+  const lost = [];
+  for (let i = 0; i < size; i++) if (top[i] && away[i] > reach) lost.push(i);
+  if (lost.length) {
+    // New legs start in the roomiest spots, clear of the part where there's a choice.
+    const depth = distanceTo(top.map((v) => 1 - v), cols, rows);
+    const score = (i) => Math.min(depth[i], leg) + (open[i] ? leg : 0);
+    lost.sort((a, b) => score(b) - score(a) || a - b);
+    for (const i of lost) if (away[i] > reach) { away[i] = 0; owner[i] = i; kept.push(i); spread([i]); }
+  }
+  const far = new Map();
+  for (let i = 0; i < size; i++) if (top[i] && !(far.get(owner[i]) >= away[i])) far.set(owner[i], away[i]);
+  const below = new Uint8Array(size), thick = (tall ? SUPPORT.tallLeg : SUPPORT.leg) / cell;
+  for (let i = 0; i < size; i++) if (top[i] && away[i] <= Math.max(thick, far.get(owner[i]) - step)) below[i] = 1;
+  return { below, legs: kept };
+}
 
 /** Plans the props. Feed it each layer from the bottom up, then ask for the outlines to print. */
 export class Supports {
@@ -100,7 +138,7 @@ export class Supports {
   }
   plan() {
     const { masks, h } = this, { cols, rows, cell } = this.grid, n = masks.length, size = cols * rows;
-    const gap = Math.max(1, Math.round(SUPPORT.gap / h)), look = Math.max(1, Math.round(0.6 / h));
+    const gap = Math.max(1, Math.ceil(SUPPORT.gap / h - 0.01)), rest = Math.max(1, Math.round(SUPPORT.rest / h)), look = Math.max(1, Math.round(0.6 / h));
     const crowd = (m) => { // drops specks
       const o = new Uint8Array(size);
       for (let r = 1; r < rows - 1; r++) for (let c = 1; c < cols - 1; c++) {
@@ -135,7 +173,9 @@ export class Supports {
       return o;
     });
     this.props = new Array(n).fill(null);
-    let column = new Uint8Array(size), live = false;
+    let column = new Uint8Array(size), live = false, legs = [];
+    const floor = new Int32Array(size).fill(-1), below = (q, j) => { let k = Math.min(floor[q], j - 1); while (k >= 0 && !masks[k][q]) k--; return k; };
+    for (let j = 0; j < n; j++) for (let q = 0; q < size; q++) if (masks[j][q]) floor[q] = j;
     for (let j = n - 1; j >= 0; j--) {
       const from = need[j + 1 + gap];
       if (from) { live = true; for (let q = 0; q < size; q++) column[q] |= from[q]; }
@@ -145,9 +185,13 @@ export class Supports {
         if (m[q]) column[q] = 0;
         if (!column[q] || beside[q] * cell <= SUPPORT.beside) continue;
         let onTop = false; // resting on, or right under, the part
-        for (let g = 1; g <= gap && j - g >= 0; g++) if (masks[j - g][q]) onTop = true;
+        for (let g = 1; g <= rest && j - g >= 0; g++) if (masks[j - g][q]) onTop = true;
         for (let g = 1; g <= gap && j + g < n; g++) if (masks[j + g][q]) onTop = true; // leave the gap that lets it snap off
         if (!onTop) p[q] = 1;
+      }
+      if (j * h < 0.8) { // a foot, so slim legs don't tip
+        const d = distanceTo(p, cols, rows);
+        for (let q = 0; q < size; q++) if (!m[q] && d[q] * cell <= SUPPORT.foot && beside[q] * cell > SUPPORT.beside) p[q] = 1;
       }
       // Slivers under about 1.2 mm wide fall over, so only keep what a small disc fits into.
       let clean = crowd(p);
@@ -158,6 +202,11 @@ export class Supports {
         clean = clean.map((c, q) => (c && near[q] <= 2.01 ? 1 : 0));
       }
       this.props[j] = clean.includes(1) ? clean : null;
+      if (j > 0 && column.includes(1)) {
+        const open = new Uint8Array(size);
+        for (let q = 0; q < size; q++) if (column[q]) { floor[q] = below(q, j); if (floor[q] < 0) open[q] = 1; }
+        ({ below: column, legs } = taper(column, legs, open, j * h > SUPPORT.tall, cols, rows, cell, h / cell));
+      }
     }
     this.masks = null;
     return this.props.some(Boolean);

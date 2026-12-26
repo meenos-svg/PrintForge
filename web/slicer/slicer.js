@@ -17,7 +17,7 @@ export function room(printer, raft, spread = 0) {
 const raftHeight = (printer) => RAFT[RAFT.length - 1].z + printer.raftGap;
 
 /** How far supports and thickening can reach past the model itself. */
-export const spreadOf = (s) => (s.supports ? SUPPORT.spread : 0) + (s.thicken ? s.thicken / 2 : 0);
+export const spreadOf = (s) => (s.supports ? SUPPORT.spread + SUPPORT.foot : 0) + (s.thicken ? s.thicken / 2 : 0);
 
 /** Checks that need no slicing, so the page can show them straight away. */
 export function checkFit(b, printer = K10, raft = printer.defaults.raft, spread = 0) {
