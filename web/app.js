@@ -3,6 +3,7 @@ import { PRINTERS, LIMITS } from './slicer/printers.js';
 import { parseStl, place, rotate90, boundsOf } from './slicer/stl.js';
 import { checkFit, room, advise, timeRange } from './slicer/slicer.js';
 import { saveGcode } from './save.js';
+import { sendToPrinter, canSend } from './send.js';
 
 const $ = (id) => document.getElementById(id);
 const FIELDS = [
@@ -37,6 +38,7 @@ $('printer').onchange = (e) => { printer = PRINTERS.find((p) => p.id === e.targe
 function showPrinter() {
   fillGuide();
   $('after').replaceChildren(...[...printer.after, 'Stay close and watch the first layer. The nozzle is hot enough to burn.'].map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+  $('wifi').hidden = !printer.wifi;
   $('untested').hidden = !printer.untested;
   $('name').maxLength = printer.nameLength;
   $('name').value = shortName($('name').value);
@@ -180,6 +182,7 @@ $('slice').onclick = () => {
 };
 function done(r) {
   result = r;
+  $('sendSaid').textContent = ''; $('sendSaid').className = 'info';
   $('progress').hidden = $('slice').hidden = true; $('slice').disabled = false;
   $('result').hidden = $('viewtabs').hidden = false;
   $('rTime').textContent = timeRange(r.seconds, printer); $('rGrams').textContent = `${r.grams.toFixed(1)} g`; $('rMetres').textContent = `${r.metres.toFixed(1)} m`;
@@ -211,6 +214,25 @@ $('save').onclick = async () => {
     const said = await saveGcode(file, result.gcode);
     if (said) notes([[said]]);
   } catch (e) { notes([[`Couldn't save it: ${e.message}`, true]]); }
+};
+
+const IP = 'printforge.ip';
+try { $('ip').value = localStorage.getItem(IP) ?? ''; } catch { /* fine */ }
+$('send').onclick = async () => {
+  const file = `${shortName($('name').value)}.gcode`, text = result.gcode;
+  const say = (t, bad) => { $('sendSaid').textContent = t; $('sendSaid').className = bad ? 'note bad' : 'info'; };
+  if (!canSend()) return say("This browser can't reach the printer. Update Chrome, or use the card.", true);
+  $('send').disabled = true;
+  say('Sending. This can take a few minutes, so keep this open. If Chrome asks to find devices on your network, press Allow.');
+  try {
+    const sure = await sendToPrinter($('ip').value, file, text);
+    try { localStorage.setItem(IP, $('ip').value.trim()); } catch { /* fine */ }
+    const start = file.replace('.gcode', '').slice(0, 6).toUpperCase();
+    say(sure
+      ? `Sent. Clear the bed, then on the printer pick Print from TF and choose the name starting with ${start}.`
+      : `Something at that number took the file, but it can't tell me it's the printer. Check on its screen: pick Print from TF and look for a name starting with ${start}. If it isn't there, the number is wrong.`);
+  } catch (e) { say(e.message, true); }
+  $('send').disabled = false;
 };
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

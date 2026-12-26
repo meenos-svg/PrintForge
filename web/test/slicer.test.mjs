@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseStl, place, rotate90, boundsOf, StlError } from '../slicer/stl.js';
+import { cleanAddress } from '../send.js';
 import { slice, timeRange, checkFit, advise, SliceError, KIND } from '../slicer/slicer.js';
 import { audit } from '../slicer/gcode.js';
 import { K10, TINA2C, RAFT, cleanSettings } from '../slicer/printers.js';
@@ -194,4 +195,10 @@ test('a raft fits a ring, two loose feet and the biggest part, and says no past 
 test('the K10 shows a time range that covers how long it really took', () => {
   assert.equal(timeRange(660, K10), '11 min to 20 min');
   assert.equal(timeRange(720, TINA2C), '12 min');
+});
+
+test('files only ever go to an address inside the home', () => {
+  assert.equal(cleanAddress(' http://192.168.1.50/ '), '192.168.1.50');
+  assert.equal(cleanAddress('10.0.0.96'), '10.0.0.96');
+  for (const bad of ['8.8.8.8', 'example.com', '192.168.1', '192.168.1.500', '172.40.1.1', '192.168.1.5@evil.com', '']) assert.equal(cleanAddress(bad), null);
 });
