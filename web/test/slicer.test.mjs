@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseStl, place, rotate90, boundsOf, StlError } from '../slicer/stl.js';
+import { Region, cutMesh } from '../slicer/region.js';
+import { Supports, SUPPORT, distanceTo } from '../slicer/support.js';
 import { cleanAddress } from '../send.js';
 import { slice, timeRange, checkFit, advise, SliceError, KIND } from '../slicer/slicer.js';
 import { audit } from '../slicer/gcode.js';
@@ -228,10 +230,10 @@ test('supports reach the arms, keep clear of the part and stay on the bed', () =
   }
 });
 
-test('a prop stops one layer short of what it holds', () => {
+test('a prop stops 0.4 mm short of what it holds, since 0.2 fused on a real print', () => {
   const r = tina(join(box(6, 6, 20), box(20, 6, 3, [6, 0, 15])), { supports: 1 });
   const roof = Math.max(...props(r).map((m) => m[5]));
-  assert.ok(Math.abs(roof - (1.36 + 15 - 0.2)) < 0.02, `top prop at ${roof}`);
+  assert.ok(Math.abs(roof - (1.36 + 15 - 0.4)) < 0.02, `top prop at ${roof}`);
 });
 
 test('nothing in mid-air means no props at all', () => {
@@ -257,5 +259,28 @@ test('small ledges get no props, and no prop is a thin post', () => {
     const p = props(r).filter((m) => side(m[0]) && Math.abs(m[5] - 8.36) < 0.05);
     assert.ok(p.length > 3);
     for (const i of [0, 1]) assert.ok(Math.max(...p.map((m) => m[i])) - Math.min(...p.map((m) => m[i])) > 1.2);
+  }
+});
+
+test('props narrow to slim legs, stay held up, and keep clear of the part', () => {
+  const h = 0.2, cell = SUPPORT.cell, table = join(box(6, 30, 24, [-3, -15, 0]), box(40, 30, 4, [-20, -15, 24])); // a wide flat underside
+  const b = boundsOf(table), size = { minX: b.min[0] - 2, maxX: b.max[0] + 2, minY: b.min[1] - 2, maxY: b.max[1] + 2 }, zs = [];
+  for (let z = h / 2; z < b.max[2]; z += h) zs.push(z);
+  const s = new Supports(size, h), parts = [];
+  for (const cut of cutMesh(table, zs)) { const r = new Region(size, 1); s.add(r.load(cut) ? r : null); }
+  parts.push(...s.masks);
+  assert.ok(s.plan());
+  const { cols, rows } = s.grid, count = (m) => (m ? m.reduce((a, v) => a + v, 0) : 0), top = s.props.findLastIndex(Boolean);
+  assert.ok(count(s.props[60]) < count(s.props[top]) * 0.5, `legs are much slimmer than the top: ${count(s.props[60])} of ${count(s.props[top])}`);
+  const under = parts.findIndex((m, j) => j > 60 && count(m) > count(parts[60]) * 2);
+  assert.ok((under - top - 1) * h >= 0.29, 'a gap above that lets it snap off');
+  for (let j = 1; j <= top; j++) {
+    const p = s.props[j];
+    if (!p) continue;
+    const held = distanceTo(p.map((_, q) => s.props[j - 1]?.[q] || parts[j - 1][q] ? 1 : 0), cols, rows), part = distanceTo(parts[j], cols, rows);
+    for (let q = 0; q < p.length; q++) if (p[q]) {
+      assert.ok(held[q] * cell <= 0.7, `layer ${j} is held up`);
+      assert.ok(part[q] * cell > 0.9, `layer ${j} keeps clear of the part`);
+    }
   }
 });
