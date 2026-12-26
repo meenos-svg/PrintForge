@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>PrintForge</title>
-<meta name="claude:search" content="A small 3D printing slicer that runs in the browser. Open an STL model, see it on the bed of an EasyThreed K10 mini printer, slice it with settings that already work, look through the layers, and save a G-code file for the TF card. Dark screen with an orange model on a grid.">
+<meta name="claude:search" content="A small 3D printing slicer that runs in the browser. Open an STL or 3MF model, see it on the bed of an EasyThreed K10 mini printer, slice it with settings that already work, look through the layers, and save a G-code file for the TF card. Dark screen with an orange model on a grid.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Open a 3D model, slice it for your mini printer, save it to the card.">
 <meta name="theme-color" content="#0d1117">
@@ -24,7 +24,7 @@
     <canvas id="view" tabindex="0" aria-label="The model on the print bed. Drag to look around, pinch or scroll to zoom."></canvas>
     <div id="empty" class="empty">
       <p class="big">Open a model to start</p>
-      <p>Pick an STL file, or drop one here.</p>
+      <p>Pick an STL, 3MF or zip, or drop one here.</p>
     </div>
     <div id="layers" class="layers" hidden>
       <label for="layer">Layer <output id="layerNow"></output></label>
@@ -38,11 +38,12 @@
   <section class="panel" aria-label="Steps">
     <div class="step">
       <h2>Model</h2>
-      <button id="open" class="main">Open an STL</button>
+      <button id="open" class="main">Open a model</button>
       <input type="file" id="file" hidden>
       <div class="row"><button data-sample="cube">Test cube</button><button data-sample="scraper">Bed scraper</button></div>
       <button data-guide id="guideFirst">New here? How to use it</button>
       <p id="fileInfo" class="info" hidden></p>
+      <label class="name" id="pieceRow" hidden>This file has more than one piece. Print <select id="piece"></select></label>
     </div>
     <div class="step" id="fit" hidden>
       <h2>Fit it on the bed</h2>
@@ -104,14 +105,14 @@
     <p>Lots of people share free models. Two good places to look:</p>
     <p class="links"><a href="https://www.printables.com" target="_blank" rel="noopener">Printables</a> <a href="https://www.thingiverse.com" target="_blank" rel="noopener">Thingiverse</a></p>
     <ul>
-      <li>Download the file that ends in <strong>.stl</strong>. That's the only kind this app opens.</li>
-      <li>If you get a .zip, open it and drag the .stl file out into Downloads.</li>
+      <li>Download the <strong>STL</strong> or <strong>3MF</strong>. A .zip with those inside works too.</li>
+      <li>STEP and OBJ files won't open here.</li>
       <li>Never use a ready-made .gcode file from a website. It was made for a different printer.</li>
     </ul>
     <p>Easy ones have a flat bottom, nothing sticking out in mid-air, and photos from people who printed it. Try searching for "no supports".</p>
 
     <h3>2. Open it</h3>
-    <p>Press <strong>Open an STL</strong> and pick your file from Downloads.</p>
+    <p>Press <strong>Open a model</strong> and pick your file from Downloads. If it holds several pieces, choose which one to print.</p>
 
     <h3>3. Fit it on the bed</h3>
     <ul>

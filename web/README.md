@@ -1,6 +1,6 @@
 # PrintForge Web
 
-Open an STL, fit it on the bed, slice it, save the file to the card. Runs in any browser, installs as an app, and works offline after the first visit.
+Open an STL or 3MF (or a zip of them), fit it on the bed, slice it, save the file to the card. Runs in any browser, installs as an app, and works offline after the first visit.
 
 No build step and no packages: these files are the app.
 

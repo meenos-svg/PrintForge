@@ -2,6 +2,7 @@ import { Viewer } from './viewer.js';
 import { PRINTERS, LIMITS } from './slicer/printers.js';
 import { parseStl, place, rotate90, boundsOf } from './slicer/stl.js';
 import { checkFit, room, spreadOf, advise, timeRange } from './slicer/slicer.js';
+import { openModel, joinAll } from './slicer/open.js';
 import { saveGcode } from './save.js';
 import { sendToPrinter, canSend } from './send.js';
 
@@ -76,9 +77,27 @@ addEventListener('drop', (e) => { e.preventDefault(); depth = 0; $('drop').hidde
 async function openFile(f) {
   try {
     if (f.size > 150e6) throw new Error('That file is very big. Try a simpler version of the model.');
-    load(parseStl(await f.arrayBuffer()), f.name);
+    info('Opening…');
+    const m = await openModel(await f.arrayBuffer(), f.name);
+    choose(m, f.name);
   } catch (e) { info(e.message, true); }
 }
+// ---- Files with several pieces ----
+let model = null;
+function choose(m, file) {
+  model = { ...m, file };
+  // All at once only if they fit side by side at full size. Otherwise start with the first.
+  const r = room(printer, settings.raft), all = m.together ? boundsOf(joinAll(m.pieces)).size : null;
+  const fits = all && all[0] <= r.x && all[1] <= r.y && all[2] <= r.z;
+  $('piece').replaceChildren(...(m.together ? [new Option('all of them together', 'all')] : []), ...m.pieces.map((p, i) => new Option(p.name, i)));
+  $('piece').value = fits ? 'all' : '0';
+  showPiece();
+}
+function showPiece() {
+  const v = $('piece').value, one = model.pieces[v];
+  load(one ? one.tris : joinAll(model.pieces), model.pieces.length > 1 && one ? `${one.name}.stl` : model.file, { pieces: model.pieces.length });
+}
+$('piece').onchange = showPiece;
 document.querySelectorAll('[data-sample]').forEach((b) => (b.onclick = async () => {
   try {
     if (b.dataset.sample === 'cube') return load(cube(10), 'cube.stl', { infill: 15 });
@@ -94,7 +113,8 @@ function cube(s) {
   return new Float32Array(o);
 }
 
-function load(tris, file, { infill, y } = {}) {
+function load(tris, file, { infill, y, pieces = 1 } = {}) {
+  $('pieceRow').hidden = pieces < 2;
   // These depend on the model, so a new one starts without them.
   settings.supports = settings.thicken = 0; showSettings();
   base = tris;
@@ -111,7 +131,7 @@ function load(tris, file, { infill, y } = {}) {
   if (most < 1) { $('scale').value = Math.max(10, Math.floor(most * 100)); shrunk = true; centre(); }
   $('empty').hidden = true;
   for (const id of ['fit', 'settings', 'go']) $(id).hidden = false;
-  info(`${file}: ${(tris.length / 9).toLocaleString()} faces${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%.` : ''}`);
+  info(`${file.replace(/\.stl$/i, '')}: ${(tris.length / 9).toLocaleString()} faces${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%. Don't print it smaller if it has to fit something, like a phone.` : ''}`);
   refresh();
 }
 function info(text, bad) { const p = $('fileInfo'); p.hidden = false; p.textContent = text; p.style.color = bad ? 'var(--bad)' : ''; }
