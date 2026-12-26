@@ -228,9 +228,9 @@ $('send').onclick = async () => {
     const sure = await sendToPrinter($('ip').value, file, text);
     try { localStorage.setItem(IP, $('ip').value.trim()); } catch { /* fine */ }
     const start = file.replace('.gcode', '').slice(0, 6).toUpperCase();
-    say(sure
-      ? `Sent. Clear the bed, then on the printer pick Print from TF and choose the name starting with ${start}.`
-      : `Something at that number took the file, but it can't tell me it's the printer. Check on its screen: pick Print from TF and look for a name starting with ${start}. If it isn't there, the number is wrong.`);
+    // The Tina2C keeps the file list it read when it was switched on (seen on a real one, Dec 2026).
+    const find = `Turn the printer off, wait 10 seconds and turn it back on, so it sees the new file. Then clear the bed, pick Print from TF, and choose the name starting with ${start}.`;
+    say(sure ? `Sent. ${find}` : `Sent, if the printer's screen said the download was OK. ${find}`);
   } catch (e) { say(e.message, true); }
   $('send').disabled = false;
 };
