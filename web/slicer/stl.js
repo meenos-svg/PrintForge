@@ -13,7 +13,7 @@ export function parseStl(buffer) {
     if (n > 0 && 84 + n * 50 <= bytes && (84 + n * 50 === bytes || !looksLikeText(buffer))) tris = parseBinary(view, n);
   }
   if (!tris) tris = parseText(buffer);
-  if (!tris || tris.length === 0) throw new StlError("That doesn't look like an STL file. Pick a file ending in .stl.");
+  if (!tris || tris.length === 0) throw new StlError("That doesn't look like a 3D model. Pick a file ending in .stl or .3mf.");
   return tris;
 }
 

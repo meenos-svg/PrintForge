@@ -1,6 +1,6 @@
 # PrintForge Web
 
-Open an STL, fit it on the bed, slice it, save the file to the card. Runs in any browser, installs as an app, and works offline after the first visit.
+Open an STL or 3MF (or a zip of them), fit it on the bed, slice it, save the file to the card. Runs in any browser, installs as an app, and works offline after the first visit.
 
 No build step and no packages: these files are the app.
 
@@ -39,6 +39,5 @@ When you change a file, raise the number in `STORE` at the top of `sw.js`, so in
 
 ## Not in yet
 
-- Supports
 - Filling the hairline gap that can be left inside walls under about 2.5 mm thick
 - The part maker and AI from the Android app

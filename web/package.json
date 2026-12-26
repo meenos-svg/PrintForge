@@ -1,1 +1,1 @@
-{"type":"module","private":true,"name":"printforge-web","scripts":{"test":"node --test test/slicer.test.mjs"}}
+{"type":"module","private":true,"name":"printforge-web","scripts":{"test":"node --test test/slicer.test.mjs test/open.test.mjs"}}

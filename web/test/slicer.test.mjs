@@ -202,3 +202,46 @@ test('files only ever go to an address inside the home', () => {
   assert.equal(cleanAddress('10.0.0.96'), '10.0.0.96');
   for (const bad of ['8.8.8.8', 'example.com', '192.168.1', '192.168.1.500', '172.40.1.1', '192.168.1.5@evil.com', '']) assert.equal(cleanAddress(bad), null);
 });
+
+// A bear with arms straight out and thin round ears, like the first real toy that lost its ears.
+const bend = (m, x, y, z, sx = 1, sy = 1, sz = 1) => m.map((v, i) => (i % 3 === 0 ? v * sx + x : i % 3 === 1 ? v * sy + y : v * sz + z));
+const bear = join(box(5, 6, 8, [-6, -3, 0]), box(5, 6, 8, [1, -3, 0]), bend(sphere(7), 0, 0, 13), bend(sphere(7), 0, 0, 25),
+  bend(sphere(1), -9, 0, 15, 6, 1.5, 1.5), bend(sphere(1), 9, 0, 15, 6, 1.5, 1.5), bend(sphere(3), -7, 0, 32, 1, 0.25, 1), bend(sphere(3), 7, 0, 32, 1, 0.25, 1));
+const props = (r) => moves(r).filter((m) => m[4] === KIND.SUPPORT);
+const wideY = (r, z, x0, x1) => { const m = moves(r).filter((q) => q[4] === KIND.OUTER && Math.abs(q[5] - z) < 0.11 && q[0] > x0 && q[0] < x1); return Math.max(...m.map((q) => q[1])) - Math.min(...m.map((q) => q[1])) + 0.42; };
+
+test('supports reach the arms, keep clear of the part and stay on the bed', () => {
+  for (const [go, printer] of [[tina, TINA2C], [run, K10]]) {
+    const r = go(bear, { supports: 1 }), p = props(r);
+    assert.ok(p.length > 200);
+    assert.deepEqual(audit(r.gcode, printer).problems, []);
+    // Under both arms, from the bottom layer up.
+    const low = Math.min(...p.map((m) => m[5]));
+    assert.ok(low < 1.7);
+    assert.ok(p.some((m) => m[0] < 38 && m[5] === low) && p.some((m) => m[0] > 62 && m[5] === low));
+    // Props never run through the walls of the same layer.
+    for (const l of r.preview) {
+      const all = []; for (let k = 0; k < l.moves.length; k += 5) all.push(l.moves.slice(k, k + 5));
+      const walls = all.filter((m) => m[4] === KIND.OUTER);
+      for (const m of all) if (m[4] === KIND.SUPPORT) for (const o of walls) assert.ok(Math.hypot(m[0] - o[0], m[1] - o[1]) > 0.3, `prop touches the wall at ${l.z}`);
+    }
+  }
+});
+
+test('a prop stops one layer short of what it holds', () => {
+  const r = tina(join(box(6, 6, 20), box(20, 6, 3, [6, 0, 15])), { supports: 1 });
+  const roof = Math.max(...props(r).map((m) => m[5]));
+  assert.ok(Math.abs(roof - (1.36 + 15 - 0.2)) < 0.02, `top prop at ${roof}`);
+});
+
+test('nothing in mid-air means no props at all', () => {
+  assert.equal(run(box(20, 20, 10), { supports: 1 }).gcode.replace(', supports', ''), run(box(20, 20, 10)).gcode);
+});
+
+test('thickening fattens thin ears and leaves the rest alone', () => {
+  const plain = tina(bear), thick = tina(bear, { thicken: 3 });
+  assert.ok(wideY(plain, 33.4, 52, 63) < 1.7);
+  near(wideY(thick, 33.4, 52, 63), 3, 8, 'ear thickness');
+  near(wideY(thick, 26.4, 43, 57), wideY(plain, 26.4, 43, 57), 2, 'head');
+  near(run(box(20, 20, 10), { thicken: 3 }).grams, run(box(20, 20, 10)).grams, 2, 'plain box');
+});

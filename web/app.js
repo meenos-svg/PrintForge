@@ -1,7 +1,8 @@
 import { Viewer } from './viewer.js';
 import { PRINTERS, LIMITS } from './slicer/printers.js';
 import { parseStl, place, rotate90, boundsOf } from './slicer/stl.js';
-import { checkFit, room, advise, timeRange } from './slicer/slicer.js';
+import { checkFit, room, spreadOf, advise, timeRange } from './slicer/slicer.js';
+import { openModel, joinAll } from './slicer/open.js';
 import { saveGcode } from './save.js';
 import { sendToPrinter, canSend } from './send.js';
 
@@ -56,7 +57,9 @@ function fillGuide() {
   guide.querySelector('[data-list=fixes]').replaceChildren(...[
     ['I need to stop it', printer.guide.stop],
     ["It won't stick to the bed", 'Stop the print. Wipe the bed clean once it is cool, then try again. Turning on "Print on a raft" helps too.'],
-    ['Parts droop or look stringy', 'Something was printing in mid-air. Tip the model so a different side is down, or pick a simpler one.'],
+    ['Parts droop or look stringy', 'Something was printing in mid-air. Turn on Add supports, or tip the model so a different side is down.'],
+    ['A thin part snapped off', 'Print it again with Thin parts set to Thicker or Chunky, or make the whole model bigger. Super glue fixes the broken one.'],
+    ['The supports are hard to get off', 'Let it cool, then pull them sideways a bit at a time. Small pliers or nail clippers help. Watch your eyes, bits can fly.'],
     ['The card does not show up on the computer', 'Unplug the reader, push the card all the way into it, and plug it back in. Try another USB port if there is one.'],
     ['The printer does not see my file', 'Save it straight onto the card, not in a folder, and keep the name short with only letters and numbers.'],
   ].flatMap(([q, a]) => [el('dt', q), el('dd', a)]));
@@ -74,9 +77,27 @@ addEventListener('drop', (e) => { e.preventDefault(); depth = 0; $('drop').hidde
 async function openFile(f) {
   try {
     if (f.size > 150e6) throw new Error('That file is very big. Try a simpler version of the model.');
-    load(parseStl(await f.arrayBuffer()), f.name);
+    info('Opening…');
+    const m = await openModel(await f.arrayBuffer(), f.name);
+    choose(m, f.name);
   } catch (e) { info(e.message, true); }
 }
+// ---- Files with several pieces ----
+let model = null;
+function choose(m, file) {
+  model = { ...m, file };
+  // All at once only if they fit side by side at full size. Otherwise start with the first.
+  const r = room(printer, settings.raft), all = m.together ? boundsOf(joinAll(m.pieces)).size : null;
+  const fits = all && all[0] <= r.x && all[1] <= r.y && all[2] <= r.z;
+  $('piece').replaceChildren(...(m.together ? [new Option('all of them together', 'all')] : []), ...m.pieces.map((p, i) => new Option(p.name, i)));
+  $('piece').value = fits ? 'all' : '0';
+  showPiece();
+}
+function showPiece() {
+  const v = $('piece').value, one = model.pieces[v];
+  load(one ? one.tris : joinAll(model.pieces), model.pieces.length > 1 && one ? `${one.name}.stl` : model.file, { pieces: model.pieces.length });
+}
+$('piece').onchange = showPiece;
 document.querySelectorAll('[data-sample]').forEach((b) => (b.onclick = async () => {
   try {
     if (b.dataset.sample === 'cube') return load(cube(10), 'cube.stl', { infill: 15 });
@@ -92,7 +113,10 @@ function cube(s) {
   return new Float32Array(o);
 }
 
-function load(tris, file, { infill, y } = {}) {
+function load(tris, file, { infill, y, pieces = 1 } = {}) {
+  $('pieceRow').hidden = pieces < 2;
+  // These depend on the model, so a new one starts without them.
+  settings.supports = settings.thicken = 0; showSettings();
   base = tris;
   name = file.replace(/\.[^.]*$/, '') || 'model';
   $('name').value = shortName(name);
@@ -101,13 +125,13 @@ function load(tris, file, { infill, y } = {}) {
   centre(y);
   const b = boundsOf(base).size;
   // A model far too big for the bed gets shrunk to fit, and the note says so.
-  const r = room(printer, settings.raft);
+  const r = room(printer, settings.raft, spreadOf(settings));
   const most = Math.min((r.x - 2) / b[0], (r.y - 2) / b[1], r.z / b[2]);
   let shrunk = false;
   if (most < 1) { $('scale').value = Math.max(10, Math.floor(most * 100)); shrunk = true; centre(); }
   $('empty').hidden = true;
   for (const id of ['fit', 'settings', 'go']) $(id).hidden = false;
-  info(`${file}: ${(tris.length / 9).toLocaleString()} faces${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%.` : ''}`);
+  info(`${file.replace(/\.stl$/i, '')}: ${(tris.length / 9).toLocaleString()} faces${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%. Don't print it smaller if it has to fit something, like a phone.` : ''}`);
   refresh();
 }
 function info(text, bad) { const p = $('fileInfo'); p.hidden = false; p.textContent = text; p.style.color = bad ? 'var(--bad)' : ''; }
@@ -123,12 +147,12 @@ function refresh() {
   forget();
   const k = $('scale').value / 100;
   placed = place(base, k, +$('x').value, +$('y').value);
-  const b = boundsOf(placed), misfit = checkFit(b, printer, settings.raft);
+  const b = boundsOf(placed), misfit = checkFit(b, printer, settings.raft, spreadOf(settings));
   $('scaleNow').textContent = `${$('scale').value}%  ·  ${b.size.map((v) => v.toFixed(v < 10 ? 1 : 0)).join(' × ')} mm`;
   $('xNow').textContent = `${$('x').value} mm`; $('yNow').textContent = `${Math.round($('y').value)} mm`;
   view.setModel(placed, !!misfit);
   $('slice').disabled = !!misfit;
-  notes(misfit ? [[misfit, true]] : advise(placed).map((t) => [t]));
+  notes(misfit ? [[misfit, true]] : advise(placed, settings).map((t) => [t]));
 }
 function notes(list) { $('notes').replaceChildren(...list.map(([t, bad]) => Object.assign(document.createElement('p'), { className: `note${bad ? ' bad' : ''}`, textContent: t }))); }
 
@@ -146,10 +170,14 @@ for (const [key, label, step] of FIELDS) {
 }
 document.querySelectorAll('[data-infill]').forEach((b) => (b.onclick = () => { settings.infill = +b.dataset.infill; showSettings(); refresh(); }));
 $('reset').onclick = () => { settings = { ...printer.defaults }; showSettings(); refresh(); };
+$('supports').onchange = () => { settings.supports = $('supports').checked ? 1 : 0; showSettings(); refresh(); };
+document.querySelectorAll('[data-thicken]').forEach((b) => (b.onclick = () => { settings.thicken = +b.dataset.thicken; showSettings(); refresh(); }));
 $('raft').onchange = () => { settings.raft = $('raft').checked ? 1 : 0; showSettings(); refresh(); };
 function showSettings() {
   ranges.forEach((f) => f());
   $('raft').checked = !!settings.raft;
+  $('supports').checked = !!settings.supports;
+  document.querySelectorAll('[data-thicken]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.thicken === settings.thicken));
   for (const [k] of FIELDS) $(`s-${k}`).value = settings[k];
   document.querySelectorAll('[data-infill]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.infill === settings.infill));
   remember();
@@ -187,7 +215,7 @@ function done(r) {
   $('result').hidden = $('viewtabs').hidden = false;
   $('rTime').textContent = timeRange(r.seconds, printer); $('rGrams').textContent = `${r.grams.toFixed(1)} g`; $('rMetres').textContent = `${r.metres.toFixed(1)} m`;
   view.setLayers(r.preview);
-  $('layer').max = $('layer').value = r.preview.length;
+  $('layer').max = r.preview.length; $('layer').value = r.preview.length;
   show('layers');
   $('save').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }

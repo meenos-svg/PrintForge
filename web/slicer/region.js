@@ -46,13 +46,13 @@ function cutTriangle(t, i, z, out) {
 
 export class Region {
   /** box = part's XY limits. maxDepth = deepest wall line that will be asked for. */
-  constructor(box, maxDepth) {
-    this.cell = CELL;
-    this.x0 = box.minX - CELL * 3;
-    this.y0 = box.minY - CELL * 3;
-    this.cols = Math.ceil((box.maxX - box.minX) / CELL) + 7;
-    this.rows = Math.ceil((box.maxY - box.minY) / CELL) + 7;
-    this.band = maxDepth + CELL * 2;
+  constructor(box, maxDepth, cell = CELL) {
+    this.cell = cell;
+    this.x0 = box.minX - cell * 3;
+    this.y0 = box.minY - cell * 3;
+    this.cols = Math.ceil((box.maxX - box.minX) / cell) + 7;
+    this.rows = Math.ceil((box.maxY - box.minY) / cell) + 7;
+    this.band = maxDepth + cell * 2;
     this.dist = new Float32Array(this.cols * this.rows);
     this.label = new Int32Array(this.cols * this.rows);
   }
