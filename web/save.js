@@ -2,7 +2,7 @@
 export async function saveGcode(file, text) {
   if (window.showSaveFilePicker) {
     try {
-      const h = await showSaveFilePicker({ suggestedName: file, types: [{ description: 'Print file', accept: { 'text/plain': ['.gcode'] } }] });
+      const h = await showSaveFilePicker({ suggestedName: file, types: [{ description: 'Print file', accept: { 'application/octet-stream': ['.gcode'] } }] });
       const w = await h.createWritable();
       await w.write(text);
       await w.close();

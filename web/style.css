@@ -77,3 +77,4 @@ dialog::backdrop{background:#05080ccc}
 #result dl div:first-child{grid-column:1/-1}
 #result dl{grid-template-columns:1fr 1fr}
 .guidebody ol{margin:0 0 12px;padding-left:22px}
+#wifi{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}#wifi h3{font:600 16px/1.3 "Space Grotesk",Inter,sans-serif;margin:12px 0 6px}#wifi small{font-weight:400;color:var(--soft)}#send{width:100%;margin:12px 0 8px}#sendSaid:empty{display:none}

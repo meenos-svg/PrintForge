@@ -76,6 +76,13 @@
         <label class="name">File name <input id="name" maxlength="20" autocomplete="off" spellcheck="false"></label>
         <button id="save" class="main">Save to the card</button>
         <ol class="after" id="after"></ol>
+        <div id="wifi" hidden>
+          <h3>Or send it over Wi-Fi <small>(new, still being tested)</small></h3>
+          <p class="info">Leave the card in the printer, and only send while it's not printing.</p>
+          <label class="name">Printer's number, from its screen <input id="ip" inputmode="decimal" placeholder="192.168.1.50" autocomplete="off" spellcheck="false"></label>
+          <button id="send">Send to printer</button>
+          <p class="info" id="sendSaid" aria-live="polite"></p>
+        </div>
       </div>
     </div>
   </section>
