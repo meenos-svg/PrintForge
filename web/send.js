@@ -16,6 +16,7 @@ const call = (ip, path, options, seconds) =>
 
 /** Resolves to true when the printer itself confirmed the file, false when something answered but we can't read what. */
 export async function sendToPrinter(address, file, text) {
+  if (!address.trim()) throw new Error("Type the printer's IP number in the box first. On the printer, look under WIFI Network, then WIFI Info.");
   const ip = cleanAddress(address);
   if (!ip) throw new Error("That doesn't look like the printer's number. It has four parts with dots, like 192.168.1.50.");
   // Chrome asks its permission question here, so leave time to answer it. The printer may not let a page read
