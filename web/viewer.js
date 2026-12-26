@@ -4,7 +4,7 @@ const VS = `attribute vec3 p;attribute vec3 c;uniform mat4 m;varying vec3 col;va
 const FS = `#extension GL_OES_standard_derivatives:enable
 precision highp float;varying vec3 col;varying vec3 w;uniform float shade;void main(){vec3 k=col;if(shade>.5){vec3 n=normalize(cross(dFdx(w),dFdy(w)));float d=.42+.5*max(dot(n,normalize(vec3(-.4,-.6,.9))),0.)+.18*max(dot(n,normalize(vec3(.8,.3,.2))),0.);k*=d;}gl_FragColor=vec4(k,1.);}`;
 
-const COLORS = [[1, 0.42, 0.17], [0.96, 0.69, 0.25], [0.22, 0.74, 0.97], [0.55, 0.66, 0.8], [0.45, 0.5, 0.45]];
+const COLORS = [[1, 0.42, 0.17], [0.96, 0.69, 0.25], [0.22, 0.74, 0.97], [0.55, 0.66, 0.8], [0.45, 0.5, 0.45], [0.36, 0.62, 0.45]];
 
 export class Viewer {
   constructor(canvas, printer) {

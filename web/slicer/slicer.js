@@ -1,24 +1,28 @@
 import { Region, SkinGrid, cutMesh, scanlines, signedArea } from './region.js';
 import { Writer, audit, num } from './gcode.js';
 import { K10, RAFT, RAFT_REACH, cleanSettings } from './printers.js';
+import { Supports, SUPPORT, asEdges, thicken } from './support.js';
 import { boundsOf } from './stl.js';
 
 /** Something the person can fix, worded for them. */
 export class SliceError extends Error {}
 
-export const KIND = { OUTER: 0, INNER: 1, SPARSE: 2, SOLID: 3, RAFT: 4 };
+export const KIND = { OUTER: 0, INNER: 1, SPARSE: 2, SOLID: 3, RAFT: 4, SUPPORT: 5 };
 
 /** The biggest part that fits, and how close to the edges it can go. */
-export function room(printer, raft) {
-  const more = raft ? RAFT_REACH : 0, side = printer.edgeMargin + more, front = printer.minPartY + more;
+export function room(printer, raft, spread = 0) {
+  const more = (raft ? RAFT_REACH : 0) + spread, side = printer.edgeMargin + more, front = printer.minPartY + more;
   return { side, front, x: printer.bedX - 2 * side, y: printer.bedY - front - side, z: printer.maxHeight - (raft ? raftHeight(printer) : 0) };
 }
 const raftHeight = (printer) => RAFT[RAFT.length - 1].z + printer.raftGap;
 
+/** How far supports and thickening can reach past the model itself. */
+export const spreadOf = (s) => (s.supports ? SUPPORT.spread : 0) + (s.thicken ? s.thicken / 2 : 0);
+
 /** Checks that need no slicing, so the page can show them straight away. */
-export function checkFit(b, printer = K10, raft = printer.defaults.raft) {
+export function checkFit(b, printer = K10, raft = printer.defaults.raft, spread = 0) {
   const [w, d, h] = b.size;
-  const r = room(printer, raft), m = r.side;
+  const r = room(printer, raft, spread), m = r.side;
   const why = raft ? ' with its raft' : '';
   if (w > r.x || d > r.y) return `Too big: ${w.toFixed(0)} × ${d.toFixed(0)} mm. The most that fits${why} is ${Math.floor(r.x)} × ${Math.floor(r.y)} mm. Make it smaller or turn it.`;
   if (h > r.z) return `Too tall: ${h.toFixed(0)} mm. The most that fits${why} is ${Math.floor(r.z)} mm.`;
@@ -29,7 +33,7 @@ export function checkFit(b, printer = K10, raft = printer.defaults.raft) {
 }
 
 /** Things that slice fine but may print badly. */
-export function advise(tris) {
+export function advise(tris, s = {}) {
   const b = boundsOf(tris);
   let overhang = 0, touching = 0;
   for (let i = 0; i < tris.length; i += 9) {
@@ -42,7 +46,7 @@ export function advise(tris) {
     if (zMax < b.min[2] + 0.15) touching += flat; else overhang += flat;
   }
   const out = [];
-  if (overhang > 25) out.push('Parts of this hang in the air. They may droop, because this version has no supports yet. Turning the model can help.');
+  if (overhang > 25 && !s.supports) out.push('Parts of this hang in the air and may droop. Turn on Add supports, unless the model says it needs none.');
   if (touching < 30) out.push('Only a tiny bit touches the bed, so it could come loose. Try turning it so a flat side is down.');
   return out;
 }
@@ -54,7 +58,7 @@ export function advise(tris) {
 export function slice(tris, input = {}, { name = 'model', printer = K10, onProgress = () => {} } = {}) {
   const s = cleanSettings(input, printer);
   const b = boundsOf(tris);
-  const misfit = checkFit(b, printer, s.raft);
+  const misfit = checkFit(b, printer, s.raft, spreadOf(s));
   if (misfit) throw new SliceError(misfit);
   const height = b.max[2] - b.min[2];
   const h = s.layerHeight;
@@ -71,19 +75,33 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   const line = (w, lh) => ({ w, lh, step: w - lh * (1 - Math.PI / 4), perMm: ((w - lh) * lh + (Math.PI * lh * lh) / 4) / filamentArea * s.flow });
   const firstLine = line(s.firstLineWidth, h0), midLine = line(s.lineWidth, h);
 
-  const box = { minX: b.min[0], maxX: b.max[0], minY: b.min[1], maxY: b.max[1] };
+  const grow = s.thicken / 2;
+  const box = { minX: b.min[0] - grow, maxX: b.max[0] + grow, minY: b.min[1] - grow, maxY: b.max[1] + grow };
   const deepest = firstLine.w / 2 + s.walls * firstLine.step + firstLine.w / 4;
-  const region = new Region(box, deepest);
+  const region = new Region(box, Math.max(deepest, grow));
+  const load = (segs) => { if (!region.load(segs)) return false; if (s.thicken) thicken(region, s.thicken); return true; };
   const skin = new SkinGrid(box);
 
-  const footprint = s.raft ? cuts[0].slice() : null;
+  // Supports are planned from the top down, so every layer gets looked at once before any printing.
+  let props = null;
+  if (s.supports) {
+    props = new Supports(box, h);
+    cuts.forEach((c, i) => { props.add(load(c) ? region : null); if (i % 5 === 0) onProgress((i / count) * 0.3); });
+    if (!props.plan()) props = null;
+  }
+  let footprint = null;
+  if (s.raft) {
+    footprint = s.thicken && load(cuts[0]) ? asEdges(region.loopsAt(0)) : cuts[0].slice();
+    const feet = props?.layer(0);
+    if (feet) footprint = footprint.concat(asEdges(feet.edge));
+  }
 
   // Skins need the layers above and below, so work out outlines a few layers ahead of the printing.
   const solid = new Array(count), plans = new Array(count);
   const plan = (i) => {
     if (i >= count || plans[i] !== undefined) return;
     const l = i === 0 ? firstLine : midLine;
-    if (!region.load(cuts[i])) { plans[i] = null; solid[i] = new Uint8Array(skin.cols * skin.rows); cuts[i] = null; return; }
+    if (!load(cuts[i])) { plans[i] = null; solid[i] = new Uint8Array(skin.cols * skin.rows); cuts[i] = null; return; }
     solid[i] = skin.from(region);
     const walls = [];
     for (let k = 0; k < s.walls; k++) walls.push(region.loopsAt(l.w / 2 + k * l.step));
@@ -120,21 +138,25 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
 
   for (let i = 0; i < count; i++) {
     for (let k = i; k <= i + s.topLayers; k++) plan(k);
-    if (i % 5 === 0) onProgress(i / count);
+    if (i % 5 === 0) onProgress(props ? 0.3 + (i / count) * 0.7 : i / count);
     const p = plans[i];
     plans[i] = null;
-    if (!p || !p.walls[0].length) { if (!p) emptyLayers++; continue; }
+    if (!p) emptyLayers++;
+    const prop = props?.layer(i), part = p && p.walls[0].length > 0;
+    if (!part && !prop) continue;
     const l = i === 0 ? firstLine : midLine;
     const sparse = sparseMap(solid, i, count, s, skin);
     if (i - s.bottomLayers - 1 >= 0) solid[i - s.bottomLayers - 1] = null;
 
-    const jobs = layerJobs(p, l, i, s, skin, sparse, w);
+    const jobs = prop ? propJobs(prop, i, s) : [];
+    if (part) { const last = jobs.length ? jobs[jobs.length - 1].pts.at(-1) : [w.x, w.y]; jobs.push(...layerJobs(p, l, i, s, skin, sparse, last)); }
+    if (!jobs.length) continue;
     const v = coolSpeed(jobs, i, s);
     startLayer(top(i) + lift, jobs[0].pts[0]);
     const shown = [];
     let lastKind = -1;
     for (const job of jobs) {
-      if (job.kind !== lastKind) { w.raw(`;TYPE:${['Outer wall', 'Inner wall', 'Sparse infill', 'Solid infill'][job.kind]}`); lastKind = job.kind; }
+      if (job.kind !== lastKind) { w.raw(`;TYPE:${['Outer wall', 'Inner wall', 'Sparse infill', 'Solid infill', '', 'Support material'][job.kind]}`); lastKind = job.kind; }
       w.travel(job.pts[0][0], job.pts[0][1]);
       for (let k = 1; k < job.pts.length; k++) {
         const a = job.pts[k - 1], c = job.pts[k];
@@ -153,7 +175,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     '; made by PrintForge Web',
     `; printer: ${printer.name}`,
     `; model: ${name.replace(/[^\x20-\x7e]/g, '')}`,
-    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s${s.raft ? ', raft' : ''}`,
+    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s${s.raft ? ', raft' : ''}${s.supports ? ', supports' : ''}${s.thicken ? `, thin parts at least ${s.thicken} mm` : ''}`,
     `; filament: ${(w.filament / 1000).toFixed(2)} m, ${grams.toFixed(2)} g`,
     `; estimated time: ${formatTime(w.seconds)}`,
   ];
@@ -200,6 +222,25 @@ function printRaft(footprint, box, s, w, startLayer, preview) {
   }
 }
 
+/** Props: a single edge line, loose lines inside, and closer lines just under the part. */
+function propJobs(prop, i, s) {
+  const jobs = prop.edge.map((loop) => ({ kind: KIND.SUPPORT, pts: [...loop, loop[0]] }));
+  const inside = scanlines(prop.edge, i === 0 && !s.raft ? 1.2 : SUPPORT.spacing, 90).concat(scanlines(prop.roof, SUPPORT.roof, 0));
+  let at = jobs[jobs.length - 1].pts.at(-1);
+  while (inside.length) {
+    let bi = 0, bd = Infinity, flip = false;
+    inside.forEach(([, x0, y0, x1, y1], n) => {
+      const d0 = (x0 - at[0]) ** 2 + (y0 - at[1]) ** 2, d1 = (x1 - at[0]) ** 2 + (y1 - at[1]) ** 2;
+      if (d0 < bd) { bd = d0; bi = n; flip = false; }
+      if (d1 < bd) { bd = d1; bi = n; flip = true; }
+    });
+    const [, x0, y0, x1, y1] = inside.splice(bi, 1)[0], pts = flip ? [[x1, y1], [x0, y0]] : [[x0, y0], [x1, y1]];
+    jobs.push({ kind: KIND.SUPPORT, pts });
+    at = pts[1];
+  }
+  return jobs;
+}
+
 /** Marks where the fill may be sparse: solid here and in every skin layer above and below. */
 function sparseMap(solid, i, count, s, skin) {
   const out = new Uint8Array(skin.cols * skin.rows);
@@ -213,14 +254,14 @@ function sparseMap(solid, i, count, s, skin) {
 }
 
 /** Everything one layer prints, in order: each island's inner walls, outer wall, then fill. */
-function layerJobs(p, l, i, s, skin, sparse, w) {
+function layerJobs(p, l, i, s, skin, sparse, start) {
   const islands = new Map();
   const of = (id) => { if (!islands.has(id)) islands.set(id, { walls: [], fill: [] }); return islands.get(id); };
   p.walls.forEach((loops, k) => loops.forEach((loop) => of(loop.island).walls.push({ k, loop })));
   p.fill.forEach((loop) => of(loop.island).fill.push(loop));
 
   const jobs = [];
-  let at = [w.x, w.y];
+  let at = start;
   const left = [...islands.values()].filter((g) => g.walls.length);
   while (left.length) {
     let bi = 0, bd = Infinity;

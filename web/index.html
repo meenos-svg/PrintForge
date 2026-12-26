@@ -60,6 +60,13 @@
         <button data-infill="100" aria-pressed="false">Solid<small>100% fill</small></button>
       </div>
       <label class="check"><input type="checkbox" id="raft"> Print on a raft <small>A thin throwaway base. It holds better and peels off after.</small></label>
+      <label class="check"><input type="checkbox" id="supports"> Add supports <small>Thin props under arms, ears and anything else in mid-air. Snap them off after. Leave this off for jointed toys and models marked "no supports".</small></label>
+      <p class="label" id="thinLabel">Thin parts, like ears and fingers</p>
+      <div class="choices" role="group" aria-labelledby="thinLabel">
+        <button data-thicken="0" aria-pressed="true">As made<small>no change</small></button>
+        <button data-thicken="2" aria-pressed="false">Thicker<small>at least 2 mm</small></button>
+        <button data-thicken="3" aria-pressed="false">Chunky<small>at least 3 mm</small></button>
+      </div>
       <details>
         <summary>More settings</summary>
         <div class="grid" id="fields"></div>
@@ -114,6 +121,10 @@
     </ul>
 
     <h3>4. Slice it</h3>
+    <ul>
+      <li>Arms or ears sticking out? Turn on <strong>Add supports</strong>. They're props that snap off after.</li>
+      <li>Thin bits that might break? Pick <strong>Thicker</strong> or <strong>Chunky</strong>. Making the whole thing bigger helps too.</li>
+    </ul>
     <p>Pick <strong>Light</strong> for most things, or <strong>Strong</strong> if it has to take some use. Then press <strong>Slice it</strong>. Slicing turns the model into thin layers the printer can follow. You'll see how long the print will take before you start.</p>
 
     <h3>5. Save it to the card</h3>

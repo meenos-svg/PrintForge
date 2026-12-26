@@ -74,6 +74,8 @@ export const K10 = {
     minLayerSeconds: 8,
     minSpeed: 10,
     raft: 0,
+    supports: 0,
+    thicken: 0,
   },
   // No heated bed. Never add M140 or M190: it would wait forever for heat that never comes.
   startGcode: (temp) => [
@@ -163,6 +165,8 @@ export const TINA2C = {
     minLayerSeconds: 6,
     minSpeed: 10,
     raft: 1,
+    supports: 0,
+    thicken: 0,
   },
   // The printer refuses a file that doesn't name it, so this goes first.
   header: ({ seconds, filament, temp, infill, layerHeight, min, max }) => [
@@ -214,6 +218,8 @@ export const LIMITS = {
   infill: [0, 100],
   flow: [0.8, 1.2],
   raft: [0, 1],
+  supports: [0, 1],
+  thicken: [0, 4],
 };
 
 /** Fills in defaults and keeps every number inside what the printer can take. */
@@ -228,5 +234,6 @@ export function cleanSettings(input = {}, printer = K10) {
   s.walls = Math.round(s.walls);
   s.temp = Math.round(s.temp);
   s.raft = Math.round(s.raft);
+  s.supports = Math.round(s.supports);
   return s;
 }
