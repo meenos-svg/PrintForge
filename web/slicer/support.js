@@ -83,7 +83,7 @@ export function thicken(region, width) {
   return true;
 }
 
-export const SUPPORT = { cell: 0.3, beside: 0.6, spread: 0.6, gap: 0.2, spacing: 2, roof: 0.8 };
+export const SUPPORT = { cell: 0.3, beside: 0.6, spread: 0.6, gap: 0.2, spacing: 2, roof: 0.8, ledge: 1.6, ledgeArea: 12, tall: 10, stout: 1.2 };
 
 /** Plans the props. Feed it each layer from the bottom up, then ask for the outlines to print. */
 export class Supports {
@@ -119,9 +119,19 @@ export class Supports {
       o = crowd(o);
       const below = masks[i - 1]; // only the underside itself, not the layers stacked on it
       for (let q = 0; q < size; q++) if (below[q]) o[q] = 0;
+      // A small ledge holds itself up, and a prop for one does more harm than good: the first chess piece
+      // got a post 40 mm tall and 1.5 mm wide. Props are for what sticks well out or starts in mid-air.
+      const patch = new Int32Array(size), count = patches(o, cols, rows, patch), out = new Float32Array(count + 1), area = new Float32Array(count + 1);
+      for (let q = 0; q < size; q++) if (patch[q]) { area[patch[q]] += cell * cell; out[patch[q]] = Math.max(out[patch[q]], under[q] * cell); }
+      const thin = new Uint8Array(size);
+      for (let q = 0; q < size; q++) {
+        const p = patch[q];
+        if (p && out[p] <= SUPPORT.ledge && area[p] < SUPPORT.ledgeArea) o[q] = 0;
+        else if (p && area[p] < 6 && i * h > SUPPORT.tall) thin[q] = 1; // a tall prop needs some width to stand
+      }
       if (!o.includes(1)) return null;
-      const d = distanceTo(o, cols, rows);
-      for (let q = 0; q < size; q++) o[q] = d[q] * cell <= SUPPORT.spread + 1e-6 ? 1 : 0;
+      const d = distanceTo(o, cols, rows), t = thin.includes(1) ? distanceTo(thin, cols, rows) : null;
+      for (let q = 0; q < size; q++) o[q] = d[q] * cell <= SUPPORT.spread + 1e-6 || (t && t[q] * cell <= SUPPORT.stout) ? 1 : 0;
       return o;
     });
     this.props = new Array(n).fill(null);
@@ -139,7 +149,14 @@ export class Supports {
         for (let g = 1; g <= gap && j + g < n; g++) if (masks[j + g][q]) onTop = true; // leave the gap that lets it snap off
         if (!onTop) p[q] = 1;
       }
-      const clean = crowd(p);
+      // Slivers under about 1.2 mm wide fall over, so only keep what a small disc fits into.
+      let clean = crowd(p);
+      if (clean.includes(1)) {
+        const edge = distanceTo(clean.map((c) => 1 - c), cols, rows), core = new Uint8Array(size);
+        for (let q = 0; q < size; q++) if (edge[q] > 1.9) core[q] = 1;
+        const near = distanceTo(core, cols, rows);
+        clean = clean.map((c, q) => (c && near[q] <= 2.01 ? 1 : 0));
+      }
       this.props[j] = clean.includes(1) ? clean : null;
     }
     this.masks = null;

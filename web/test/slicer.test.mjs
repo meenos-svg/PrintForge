@@ -245,3 +245,17 @@ test('thickening fattens thin ears and leaves the rest alone', () => {
   near(wideY(thick, 26.4, 43, 57), wideY(plain, 26.4, 43, 57), 2, 'head');
   near(run(box(20, 20, 10), { thicken: 3 }).grams, run(box(20, 20, 10)).grams, 2, 'plain box');
 });
+
+test('small ledges get no props, and no prop is a thin post', () => {
+  // A post with a 1.2 mm ledge high up, like the wings on a chess piece.
+  const ledge = tina(join(box(12, 12, 40), box(3, 3, 6, [12, 4, 40]).map((v, i) => (i % 3 === 0 ? v - 1.8 : v)), box(12, 12, 6, [0, 0, 40])), { supports: 1 });
+  assert.equal(props(ledge).length, 0);
+  // Two arms do get them, each wide enough to stand.
+  const arms = join(box(12, 10, 3, [9, -2, 0]), box(6, 6, 11, [12, 0, 3]), box(30, 6, 4, [0, 0, 14]));
+  const r = tina(arms, { supports: 1 });
+  for (const side of [(x) => x < 50, (x) => x > 50]) {
+    const p = props(r).filter((m) => side(m[0]) && Math.abs(m[5] - 8.36) < 0.05);
+    assert.ok(p.length > 3);
+    for (const i of [0, 1]) assert.ok(Math.max(...p.map((m) => m[i])) - Math.min(...p.map((m) => m[i])) > 1.2);
+  }
+});

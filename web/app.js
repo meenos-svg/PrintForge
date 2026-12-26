@@ -101,22 +101,25 @@ $('piece').onchange = showPiece;
 document.querySelectorAll('[data-sample]').forEach((b) => (b.onclick = async () => {
   try {
     if (b.dataset.sample === 'cube') return load(cube(10), 'cube.stl', { infill: 15 });
+    if (b.dataset.sample === 'arms') return load(joinAll([[12, 10, 3, 0], [6, 6, 11, 3], [30, 6, 4, 14]].map(([w, d, h, z]) => ({ tris: block(w, d, h, z) }))), 'arms.stl', { infill: 15, supports: 1 });
     const r = await fetch('models/scraper.stl');
     if (!r.ok) throw new Error();
     load(parseStl(await r.arrayBuffer()), 'scraper.stl', { infill: 100, y: 75 });
   } catch { info("Couldn't load that sample. Check the internet and try again.", true); }
 }));
 
-function cube(s) {
-  const v = [[0, 0, 0], [s, 0, 0], [s, s, 0], [0, s, 0], [0, 0, s], [s, 0, s], [s, s, s], [0, s, s]], o = [];
+const cube = (s) => block(s, s, s, 0);
+/** A box standing on the middle, from height z up. */
+function block(w, d, h, z) {
+  const x = w / 2, y = d / 2, t = z + h, v = [[-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z], [-x, -y, t], [x, -y, t], [x, y, t], [-x, y, t]], o = [];
   for (const [a, b, c, d] of [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) for (const i of [a, b, c, a, c, d]) o.push(...v[i]);
   return new Float32Array(o);
 }
 
-function load(tris, file, { infill, y, pieces = 1 } = {}) {
+function load(tris, file, { infill, y, pieces = 1, supports = 0 } = {}) {
   $('pieceRow').hidden = pieces < 2;
   // These depend on the model, so a new one starts without them.
-  settings.supports = settings.thicken = 0; showSettings();
+  settings.supports = supports; settings.thicken = 0; showSettings();
   base = tris;
   name = file.replace(/\.[^.]*$/, '') || 'model';
   $('name').value = shortName(name);
