@@ -103,11 +103,16 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     const l = i === 0 ? firstLine : midLine;
     if (!load(cuts[i])) { plans[i] = null; solid[i] = new Uint8Array(skin.cols * skin.rows); cuts[i] = null; return; }
     solid[i] = skin.from(region);
-    const walls = [];
-    for (let k = 0; k < s.walls; k++) walls.push(region.loopsAt(l.w / 2 + k * l.step));
-    // Fill lines stop a quarter line short of the innermost wall, so their round ends overlap it by a
-    // quarter. The first printed cube ran right up to it and left a dotted ridge around the top.
-    plans[i] = { walls, fill: region.loopsAt(l.w / 2 + (s.walls - 0.5) * l.step + l.w / 4) };
+    // Inner walls and fill stop where the wall gets too thin for them. The slot that leaves is filled to fit.
+    // A 1.2 mm ring printed without this had a gap down the middle and peeled into two.
+    const fillFrom = l.w / 2 + (s.walls - 0.5) * l.step + l.w / 4, edge = (k) => l.w / 2 + (k + 0.5) * l.step;
+    const walls = [], slots = [], fill = region.fillAreas(fillFrom, fillFrom + 0.25);
+    for (let k = 0; k < s.walls; k++) {
+      if (k === 0) walls.push(region.loopsAt(l.w / 2));
+      else { const { loops, parts } = region.innerWall(l.w / 2 + k * l.step, edge(k), l.step); walls.push(loops); slots.push(...parts); }
+      slots.push(...region.slots(edge(k), k + 1 < s.walls ? edge(k + 1) : fillFrom + 0.25));
+    }
+    plans[i] = { walls, slots, fill };
     cuts[i] = null;
   };
 
@@ -133,7 +138,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     }
     printed++;
   };
-  if (s.raft) printRaft(footprint, box, s, w, startLayer, preview);
+  if (s.raft) printRaft(footprint, box, height, s, w, startLayer, preview);
   let emptyLayers = 0;
 
   for (let i = 0; i < count; i++) {
@@ -160,7 +165,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
       w.travel(job.pts[0][0], job.pts[0][1]);
       for (let k = 1; k < job.pts.length; k++) {
         const a = job.pts[k - 1], c = job.pts[k];
-        w.extrude(c[0], c[1], l.perMm, v);
+        w.extrude(c[0], c[1], job.slot ? (l.perMm * (a[2] + c[2])) / 2 / l.step : l.perMm, v);
         shown.push(a[0], a[1], c[0], c[1], job.kind);
       }
     }
@@ -186,12 +191,17 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   return { gcode, preview, seconds: w.seconds, grams, metres: w.filament / 1000, layers: count, emptyLayers, settings: s, box: check.box };
 }
 
-/** Prints the throwaway base: an edge line, then lines across it, for each raft layer. */
-function printRaft(footprint, box, s, w, startLayer, preview) {
+/**
+ * Prints the throwaway base: an edge line, then lines across it, for each raft layer.
+ * Tall parts can be knocked over, so they keep the full 5 mm around them. Low ones need much less.
+ */
+function printRaft(footprint, box, height, s, w, startLayer, preview) {
   const pad = RAFT_REACH + 0.5;
   const around = new Region({ minX: box.minX - pad, maxX: box.maxX + pad, minY: box.minY - pad, maxY: box.maxY + pad }, pad);
   if (!around.load(footprint)) throw new SliceError('Nothing flat touches the bed, so it has nothing to stand on. Turn the model.');
-  for (const r of RAFT) {
+  const trim = 2.6 * Math.min(1, Math.max(0, (60 - height) / 40));
+  for (const layer of RAFT) {
+    const r = { ...layer, out: layer.out - trim };
     const v = Math.min(r.speed, s.speed), perMm = r.perMm * s.flow;
     const jobs = around.loopsAt(-r.out).map((loop) => [...loop, loop[0]]);
     const pool = scanlines(around.loopsAt(-(r.out - r.w * 0.6)), r.step, r.angle).map(([, x0, y0, x1, y1]) => [[x0, y0], [x1, y1]]);
@@ -256,8 +266,9 @@ function sparseMap(solid, i, count, s, skin) {
 /** Everything one layer prints, in order: each island's inner walls, outer wall, then fill. */
 function layerJobs(p, l, i, s, skin, sparse, start) {
   const islands = new Map();
-  const of = (id) => { if (!islands.has(id)) islands.set(id, { walls: [], fill: [] }); return islands.get(id); };
+  const of = (id) => { if (!islands.has(id)) islands.set(id, { walls: [], slots: [], fill: [] }); return islands.get(id); };
   p.walls.forEach((loops, k) => loops.forEach((loop) => of(loop.island).walls.push({ k, loop })));
+  p.slots.forEach((path) => of(path.island).slots.push(path));
   p.fill.forEach((loop) => of(loop.island).fill.push(loop));
 
   const jobs = [];
@@ -279,6 +290,13 @@ function layerJobs(p, l, i, s, skin, sparse, start) {
         jobs.push({ kind: k === 0 ? KIND.OUTER : KIND.INNER, pts });
         at = pts[pts.length - 1];
       }
+    }
+    while (g.slots.length) {
+      let bi = 0, bd = Infinity;
+      g.slots.forEach((q, n) => { const d = (q[0][0] - at[0]) ** 2 + (q[0][1] - at[1]) ** 2; if (d < bd) { bd = d; bi = n; } });
+      const pts = g.slots.splice(bi, 1)[0];
+      jobs.push({ kind: KIND.SOLID, slot: true, pts });
+      at = pts[pts.length - 1];
     }
     if (g.fill.length) at = fillJobs(jobs, g.fill, l, i, s, skin, sparse, at);
   }

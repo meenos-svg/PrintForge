@@ -25,23 +25,21 @@ export function cutMesh(tris, zs) {
 }
 
 function cutTriangle(t, i, z, out) {
-  const px = [], py = [];
+  let ux = 0, uy = 0, dx = 0, dy = 0, found = 0;
   for (let e = 0; e < 3; e++) {
-    const p = i + e * 3, q = i + ((e + 1) % 3) * 3;
-    const pz = t[p + 2], qz = t[q + 2];
-    if (pz > z === qz > z) continue;
-    const k = (z - pz) / (qz - pz);
-    px.push(t[p] + (t[q] - t[p]) * k);
-    py.push(t[p + 1] + (t[q + 1] - t[p + 1]) * k);
+    let p = i + e * 3, q = i + ((e + 1) % 3) * 3;
+    const above = t[p + 2] > z;
+    if (above === t[q + 2] > z) continue;
+    // Two triangles share this edge. Always working it out from the lower end gives both the same point to the last digit.
+    // A tiny mismatch there once left a row open, and the printer drew a solid bar straight across a ring.
+    if (above) { const swap = p; p = q; q = swap; }
+    const k = (z - t[p + 2]) / (t[q + 2] - t[p + 2]);
+    const x = t[p] + (t[q] - t[p]) * k, y = t[p + 1] + (t[q + 1] - t[p + 1]) * k;
+    if (above) { dx = x; dy = y; } else { ux = x; uy = y; }
+    found++;
   }
-  if (px.length !== 2) return;
-  const ux = t[i + 3] - t[i], uy = t[i + 4] - t[i + 1], uz = t[i + 5] - t[i + 2];
-  const vx = t[i + 6] - t[i], vy = t[i + 7] - t[i + 1], vz = t[i + 8] - t[i + 2];
-  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz;
-  const dx = px[1] - px[0], dy = py[1] - py[0];
-  if (dx * dx + dy * dy < 1e-12) return;
-  if (dx * -ny + dy * nx >= 0) out.push(px[0], py[0], px[1], py[1]);
-  else out.push(px[1], py[1], px[0], py[0]);
+  // From the edge going down to the edge going up keeps the solid on the left.
+  if (found === 2 && (dx !== ux || dy !== uy)) out.push(dx, dy, ux, uy);
 }
 
 export class Region {
@@ -76,8 +74,8 @@ export class Region {
         crossings[r].push([ax + ((y - ay) * (bx - ax)) / (by - ay), up ? -1 : 1]);
       }
     }
-    // Fill the inside, joining runs that touch the row before so each separate island gets one number.
-    const parent = [0];
+    // Mark what's inside, row by row.
+    const parent = [0], fill = new Uint8Array(cols * rows);
     const find = (a) => { while (parent[a] !== a) a = parent[a] = parent[parent[a]]; return a; };
     let overlapping = false, solid = 0;
     for (let r = 0; r < rows; r++) {
@@ -87,7 +85,7 @@ export class Region {
       let wind = 0;
       const total = cs.reduce((s, c) => s + c[1], 0);
       if (total !== 0) { // A hole in the mesh would flood this row. Reuse the row before instead.
-        if (r > 0) for (let c = 0; c < cols; c++) label[r * cols + c] = label[(r - 1) * cols + c];
+        if (r > 0) fill.copyWithin(r * cols, (r - 1) * cols, r * cols);
         continue;
       }
       for (let k = 0; k + 1 < cs.length; k++) {
@@ -96,19 +94,29 @@ export class Region {
         if (wind === 0) continue;
         const c0 = Math.max(0, Math.ceil((cs[k][0] - x0) / cell));
         const c1 = Math.min(cols - 1, Math.floor((cs[k + 1][0] - x0) / cell));
-        let id = 0;
-        for (let c = c0; c <= c1; c++) {
-          const at = r * cols + c;
-          if (label[at]) { id = id ? join(id, label[at]) : find(label[at]); }
-          const left = c > 0 ? label[at - 1] : 0;
-          if (left) id = id ? join(id, left) : find(left);
-          const up = r > 0 ? label[at - cols] : 0;
-          if (up) id = id ? join(id, up) : find(up);
-          if (!id) { id = parent.length; parent.push(id); }
-          label[at] = id;
-          solid++;
-        }
+        if (c1 >= c0) fill.fill(1, r * cols + c0, r * cols + c1 + 1);
       }
+    }
+    // A long run only one row deep is a fault in the mesh, not part of the model: at 0.15 mm it's too thin to print. Same for a gap.
+    const was = fill.slice(), stray = Math.ceil(2 / cell);
+    for (let r = 1; r + 1 < rows; r++) {
+      for (let c = 0, run = 0; c <= cols; c++) {
+        const at = r * cols + c, odd = c < cols && was[at] !== was[at - cols] && was[at] !== was[at + cols];
+        if (odd && (!run || was[at] === was[at - 1])) { run++; continue; }
+        if (run >= stray) for (let k = 1; k <= run; k++) fill[at - k] ^= 1;
+        run = odd ? 1 : 0;
+      }
+    }
+    // Join cells that touch, so each separate island gets one number.
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const at = r * cols + c;
+      if (!fill[at]) continue;
+      const left = c > 0 ? label[at - 1] : 0, up = r > 0 ? label[at - cols] : 0;
+      let id = left ? find(left) : 0;
+      if (up) id = id ? join(id, up) : find(up);
+      if (!id) { id = parent.length; parent.push(id); }
+      label[at] = id;
+      solid++;
     }
     function join(a, b) { a = find(a); b = find(b); if (a === b) return a; const m = Math.min(a, b); parent[Math.max(a, b)] = m; return m; }
     if (!solid) return false;
@@ -166,6 +174,62 @@ export class Region {
         if (d < dist[at]) dist[at] = d;
       }
     }
+  }
+
+  // Walks a loop in short steps and measures the wall there: [x, y, half its thickness, inward direction].
+  #measure(loop, depth, far) {
+    const { cols, dist, x0, y0, cell } = this;
+    const at = (x, y) => { // depth between grid points
+      const u = (x - x0) / cell, v = (y - y0) / cell, c = Math.floor(u), r = Math.floor(v), a = u - c, b = v - r, i = r * cols + c;
+      return (dist[i] * (1 - a) + dist[i + 1] * a) * (1 - b) + (dist[i + cols] * (1 - a) + dist[i + cols + 1] * a) * b;
+    };
+    const n = loop.length, pts = [];
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % n], len = Math.hypot(bx - ax, by - ay) || 1, k = Math.max(1, Math.ceil(len / 0.8));
+      const nx = -(by - ay) / len, ny = (bx - ax) / len;
+      for (let q = 0; q < k; q++) {
+        const x = ax + ((bx - ax) * q) / k, y = ay + ((by - ay) * q) / k;
+        let d = 0.05; // straight across until it's as shallow as here again
+        while (d < (far - depth) * 2 + 0.1 && at(x + nx * d, y + ny * d) >= depth) d += 0.025;
+        pts.push([x, y, depth + d / 2, nx, ny]);
+      }
+    }
+    pts.push(pts[0]);
+    return pts;
+  }
+
+  /**
+   * Thin walls: where the lines from both sides leave a slot between them that's too narrow for two more lines.
+   * Returns paths of [x, y, width], one along each side of the slot, that fill it and tie the two sides together.
+   * from = depth the lines already cover, to = half-thickness at which other lines take over.
+   */
+  slots(from, to) {
+    const out = [], least = 0.05;
+    for (const loop of this.loopsAt(from + least)) {
+      collect(out, loop.island, this.#measure(loop, from + least, to), ([x, y, half, nx, ny]) => {
+        if (half >= to) return null;
+        const wide = half - from, shift = wide / 2 - least; // sit in the middle of this side's share
+        return [x + nx * shift, y + ny * shift, wide];
+      });
+    }
+    return out;
+  }
+
+  /** Areas to fill, without islands that are too thin all over for a fill line. */
+  fillAreas(depth, least) {
+    const loops = this.loopsAt(depth), thick = new Set(loops.filter((l) => this.#measure(l, depth, least).some((p) => p[2] >= least)).map((l) => l.island));
+    return loops.filter((l) => thick.has(l.island));
+  }
+
+  /** Inner wall lines, left out where the wall is thinner than `least` so two of them can't land on each other. */
+  innerWall(depth, least, width) {
+    const loops = [], parts = [];
+    for (const loop of this.loopsAt(depth)) {
+      const pts = this.#measure(loop, depth, least);
+      if (pts.every((p) => p[2] >= least)) loops.push(loop);
+      else collect(parts, loop.island, pts, ([x, y, half]) => (half >= least ? [x, y, width] : null));
+    }
+    return { loops, parts };
   }
 
   /** Closed loops at the given depth inside the part. Outer loops run anticlockwise, holes clockwise. */
@@ -244,6 +308,14 @@ export function perimeter(loop) {
 }
 
 /** Drops points that sit within tol mm of a straight line (Douglas-Peucker on a closed loop). */
+// Keeps the stretches of a loop that `want` returns a point for.
+function collect(out, island, pts, want) {
+  let run = [];
+  const end = () => { if (run.length > 1) out.push(Object.assign(run, { island })); run = []; };
+  for (const p of pts) { const q = want(p); if (q) run.push(q); else end(); }
+  end();
+}
+
 export function simplify(pts, tol) {
   const n = pts.length;
   if (n < 5) return pts;
