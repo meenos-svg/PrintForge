@@ -61,7 +61,26 @@ test('files it cannot open say why in plain words', async () => {
   await no(bad, 'a.3mf', /damaged/);
   await no(new TextEncoder().encode('ISO-10303-21;'.padEnd(200)), 'stand.STEP', /STEP/);
   await no(new TextEncoder().encode('G28 '.repeat(50)), 'x.gcode', /already sliced/);
-  await no(await zip({ 'stand.step': 'x' }), 'a.zip', /no STL or 3MF/);
+  await no(await zip({ 'stand.step': 'x' }), 'a.zip', /no STL, 3MF or OBJ/);
   await no(await zip({ '3D/3dmodel.model': doc(obj(1, '<components><component objectid="1"/></components>'), '<item objectid="1"/>') }), 'loop.3mf', /damaged/);
   await no(await zip({ '3D/3dmodel.model': doc(obj(1, '<mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="9"/></triangles></mesh>'), '<item objectid="1"/>') }), 'x.3mf', /damaged/);
+});
+
+// A block 10 wide, 20 deep and 30 tall, the way art programs write it: Y up, four corners to a face.
+const objBlock = (f = (i) => `${i}/1/1`) => `# made by hand\nmtllib a.mtl\no Block\n${[[0, 0, 0], [10, 0, 0], [10, 0, -20], [0, 0, -20], [0, 30, 0], [10, 30, 0], [10, 30, -20], [0, 30, -20]].map((v) => `v ${v.join(' ')}`).join('\r\n')}\nvt 0 0\nvn 0 1 0\nusemtl red\n${[[1, 4, 3, 2], [5, 6, 7, 8], [1, 2, 6, 5], [2, 3, 7, 6], [3, 4, 8, 7], [4, 1, 5, 8]].map((q) => `f ${q.map(f).join(' ')}`).join('\n')}\n`;
+
+test('an OBJ opens standing up and prints the same as the STL', async () => {
+  const enc = (s) => new TextEncoder().encode(s).buffer;
+  const want = slice(place((await openModel(toStl(box(10, 20, 30)), 'a.stl')).pieces[0].tris, 1, 50, 50));
+  for (const f of [undefined, (i) => i, (i) => `${i}//1`, (i) => i - 9]) {
+    const m = await openModel(enc(objBlock(f)), 'Block.OBJ');
+    assert.equal(m.pieces[0].name, 'Block');
+    assert.deepEqual(size(m.pieces[0].tris), [10, 20, 30]);
+    const got = slice(place(m.pieces[0].tris, 1, 50, 50));
+    assert.ok(Math.abs(got.grams - want.grams) < 0.01, `${got.grams} against ${want.grams}`);
+  }
+  const z = await openModel(await zip({ 'b/block.obj': objBlock(), 'b/a.mtl': 'x', 'b/a.png': 'x' }), 'b.zip');
+  assert.deepEqual(z.pieces.map((p) => p.name), ['block']);
+  await assert.rejects(openModel(enc('v 0 0 0\nv 1 0 0\nf 1 2 9\n'), 'a.obj'), /damaged/);
+  await assert.rejects(openModel(enc('hello there'), 'a.obj'), /no solid model/);
 });

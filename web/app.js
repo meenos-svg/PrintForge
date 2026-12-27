@@ -116,11 +116,14 @@ function block(w, d, h, z) {
   return new Float32Array(o);
 }
 
+const TINY_TO = 60;
 function load(tris, file, { infill, y, pieces = 1, supports = 0 } = {}) {
   $('pieceRow').hidden = pieces < 2;
   // These depend on the model, so a new one starts without them.
   settings.supports = supports; settings.thicken = 0; showSettings();
-  base = tris;
+  // Files from AI and game tools have no real size and land about 1 mm tall, so start those at one you can see.
+  const long = Math.max(...boundsOf(tris).size), tiny = long > 0 && long < 3;
+  base = tiny ? tris.map((v) => v * (TINY_TO / long)) : tris;
   name = file.replace(/\.[^.]*$/, '') || 'model';
   $('name').value = shortName(name);
   if (infill) { settings.infill = infill; showSettings(); }
@@ -134,7 +137,7 @@ function load(tris, file, { infill, y, pieces = 1, supports = 0 } = {}) {
   if (most < 1) { $('scale').value = Math.max(10, Math.floor(most * 100)); shrunk = true; centre(); }
   $('empty').hidden = true;
   for (const id of ['fit', 'settings', 'go']) $(id).hidden = false;
-  info(`${file.replace(/\.stl$/i, '')}: ${(tris.length / 9).toLocaleString()} faces${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%. Don't print it smaller if it has to fit something, like a phone.` : ''}`);
+  info(`${file.replace(/\.(stl|3mf|obj)$/i, '')}: ${(tris.length / 9).toLocaleString()} faces${tiny ? `. The file had no real size, so it's now ${TINY_TO} mm on its longest side. Use Size to change it.` : ''}${shrunk ? `. It was too big for the bed, so it's set to ${$('scale').value}%. Don't print it smaller if it has to fit something, like a phone.` : ''}`);
   refresh();
 }
 function info(text, bad) { const p = $('fileInfo'); p.hidden = false; p.textContent = text; p.style.color = bad ? 'var(--bad)' : ''; }
