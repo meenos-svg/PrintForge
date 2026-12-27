@@ -42,6 +42,30 @@ function cutTriangle(t, i, z, out) {
   if (found === 2 && (dx !== ux || dy !== uy)) out.push(dx, dy, ux, uy);
 }
 
+/**
+ * Joins up an outline that a hole in the mesh has left open. Every point should have as many lines leaving as arriving.
+ * Where one doesn't, a line is missing, so each loose end is tied to the closest loose start.
+ * Left open, a row could lose one side of one part and the other side of another, and fill straight across between them.
+ */
+export function closeGaps(segs) {
+  const points = new Map(), key = (x, y) => Math.round(x * 1e4) * 8388608 + Math.round(y * 1e4);
+  const count = (x, y, d) => { const k = key(x, y), p = points.get(k); if (p) p[2] += d; else points.set(k, [x, y, d]); };
+  for (let i = 0; i < segs.length; i += 4) { count(segs[i], segs[i + 1], 1); count(segs[i + 2], segs[i + 3], -1); }
+  const starts = [], ends = [];
+  for (const [x, y, d] of points.values()) for (let n = Math.abs(d); n > 0; n--) (d > 0 ? starts : ends).push([x, y]);
+  if (!ends.length) return segs;
+  const pairs = [];
+  ends.forEach((e, i) => starts.forEach((b, j) => pairs.push([(e[0] - b[0]) ** 2 + (e[1] - b[1]) ** 2, i, j])));
+  pairs.sort((a, b) => a[0] - b[0]);
+  const out = Array.from(segs), usedEnd = new Set(), usedStart = new Set();
+  for (const [, i, j] of pairs) {
+    if (usedEnd.has(i) || usedStart.has(j)) continue;
+    usedEnd.add(i); usedStart.add(j);
+    out.push(ends[i][0], ends[i][1], starts[j][0], starts[j][1]);
+  }
+  return out;
+}
+
 export class Region {
   /** box = part's XY limits. maxDepth = deepest wall line that will be asked for. */
   constructor(box, maxDepth, cell = CELL) {
@@ -56,7 +80,8 @@ export class Region {
   }
 
   /** Loads one layer. Returns false when the layer has nothing solid in it. */
-  load(segs) {
+  load(cut) {
+    const segs = closeGaps(cut);
     const { cols, rows, x0, y0, cell, dist, label } = this;
     dist.fill(BIG);
     label.fill(0);
