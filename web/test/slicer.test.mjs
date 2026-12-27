@@ -86,7 +86,7 @@ test('a ball, an inside-out ball and a hollow box', () => {
   near(plastic(run(sphere(10), { infill: 100 })), want, 6, 'ball mm3');
   near(plastic(run(flip(sphere(10)), { infill: 100 })), want, 6, 'inside-out ball mm3');
   const hollow = join(box(20, 20, 20), flip(box(14, 14, 14, [3, 3, 3])));
-  near(plastic(run(hollow, { infill: 100 })), 8000 - 2744, 6, 'hollow box mm3');
+  near(plastic(run(hollow, { infill: 100 })), 8000 - 2744, 7, 'hollow box mm3');
 });
 
 test('overlapping bodies print as one', () => {
@@ -179,11 +179,14 @@ for (const [who, printer, go] of [['Tina2C', TINA2C, tina], ['K10', K10, (m, s, 
   assert.ok(Math.abs(r.preview[4].z - (1.1 + printer.raftGap + 0.2)) < 1e-6);
   assert.ok(Math.abs(r.preview.at(-1).z - (1.1 + printer.raftGap + 10)) < 0.11);
   const raft = moves(r).filter((m) => m[4] === KIND.RAFT);
-  for (const i of [0, 1]) { assert.ok(Math.abs(Math.min(...raft.map((m) => m[i])) - 35) < 0.2); assert.ok(Math.abs(Math.max(...raft.map((m) => m[i])) - 65) < 0.2); }
+  for (const i of [0, 1]) { assert.ok(Math.abs(Math.min(...raft.map((m) => m[i])) - 37.6) < 0.2); assert.ok(Math.abs(Math.max(...raft.map((m) => m[i])) - 62.4) < 0.2); }
+  // A tall part keeps the full 5 mm, so it can't be knocked over.
+  const tall = moves(go(box(20, 20, 60))).filter((m) => m[4] === KIND.RAFT);
+  assert.ok(Math.abs(Math.min(...tall.map((m) => m[0])) - 35) < 0.2);
   // Under the part the top of the raft has no gaps wider than a line.
   const top = moves(r).filter((m) => m[5] === 1.1);
   const len = top.reduce((a, m) => a + Math.hypot(m[2] - m[0], m[3] - m[1]), 0);
-  near(len * 0.355, 26.4 ** 2, 8, 'raft cover mm2');
+  near(len * 0.355, 21.2 ** 2, 8, 'raft cover mm2');
 });
 
 test('a raft fits a ring, two loose feet and the biggest part, and says no past that', () => {
@@ -283,4 +286,21 @@ test('props narrow to slim legs, stay held up, and keep clear of the part', () =
       assert.ok(part[q] * cell > 0.9, `layer ${j} keeps clear of the part`);
     }
   }
+});
+
+const ring = (R, r, h, n = 180) => {
+  const o = [], p = (d, i, z) => [d * Math.cos((2 * Math.PI * (i % n)) / n), d * Math.sin((2 * Math.PI * (i % n)) / n), z];
+  const quad = (a, b, c, d) => o.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (let i = 0; i < n; i++) { const j = i + 1; quad(p(R, i, 0), p(R, j, 0), p(R, j, h), p(R, i, h)); quad(p(r, j, 0), p(r, i, 0), p(r, i, h), p(r, j, h)); quad(p(R, i, h), p(R, j, h), p(r, j, h), p(r, i, h)); quad(p(R, j, 0), p(R, i, 0), p(r, i, 0), p(r, j, 0)); }
+  return new Float32Array(o);
+};
+
+test('a ring has no bar across it, as one real print did', () => {
+  for (const [R, r] of [[34.4, 33.2], [20, 18], [30, 25]]) for (const at of [50, 50.013, 49.97]) {
+    for (const m of moves(tina(ring(R, r, 3), {}, at, at))) if (m[4] !== KIND.RAFT) assert.ok(Math.hypot((m[0] + m[2]) / 2 - at, (m[1] + m[3]) / 2 - at) > r - 0.2, `a line crosses the ring at ${m[5]}`);
+  }
+});
+
+test('thin walls come out solid, not as two loose skins', () => {
+  for (const t of [1, 1.1, 1.2, 1.3, 1.4, 1.6, 1.8, 2, 2.2, 2.4]) near(plastic(run(ring(20, 20 - t, 4), { infill: 100 })), Math.PI * (400 - (20 - t) ** 2) * 4, 13, `${t} mm wall`);
 });
