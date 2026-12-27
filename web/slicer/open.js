@@ -1,5 +1,6 @@
-// Opens what people download: STL, 3MF, and zips with either inside. A 3MF is a zip of XML.
+// Opens what people download: STL, 3MF, OBJ, and zips with any of them inside. A 3MF is a zip of XML.
 import { parseStl } from './stl.js';
+import { parseObj } from './obj.js';
 
 const MOST = 600e6; // unpacked bytes, so a broken or hostile zip can't fill the memory
 const TO_MM = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
@@ -17,14 +18,13 @@ export async function openModel(buffer, name = 'model.stl') {
     return openZip(zip);
   }
   const no = {
-    step: 'STEP files are for design programs, and this app can\'t open them. Look for an STL or 3MF on the same page.',
-    obj: 'This app can\'t open OBJ files. Look for an STL or 3MF on the same page.',
+    step: 'STEP files are for design programs, and this app can\'t open them. Look for an STL, 3MF or OBJ on the same page.',
     gcode: 'That file is already sliced, and it may be for a different printer. Look for the STL or 3MF instead.',
     rar: 'This app can\'t open RAR files. Unpack it first, then open the STL or 3MF inside.',
   };
   no.stp = no.step; no.gco = no.gcode; no['7z'] = no.rar.replace('RAR', '7z');
   if (no[ext]) throw new Error(no[ext]);
-  return { pieces: [{ name: plain, tris: parseStl(buffer) }], together: false };
+  return { pieces: [{ name: plain, tris: ext === 'obj' ? parseObj(buffer) : parseStl(buffer) }], together: false };
 }
 
 // ---- Zip ----
@@ -74,15 +74,15 @@ async function openZip(zip) {
   for (const [path, read] of zip) {
     const file = path.split('/').pop();
     if (!file || file.startsWith('.') || path.startsWith('__MACOSX')) continue;
-    if (/\.(step|stp|obj|gcode|gco)$/i.test(file)) other = true;
-    if (!/\.(stl|3mf)$/i.test(file)) continue;
+    if (/\.(step|stp|gcode|gco)$/i.test(file)) other = true;
+    if (!/\.(stl|3mf|obj)$/i.test(file)) continue;
     if (pieces.length >= 60) break;
     try {
       const m = await openModel(await read(), file);
       for (const p of m.pieces) pieces.push(m.pieces.length > 1 ? { ...p, name: `${file.replace(/\.[^.]*$/, '')}: ${p.name}` } : { ...p, name: file.replace(/\.[^.]*$/, '') });
     } catch (e) { if (!pieces.length && zip.size === 1) throw e; }
   }
-  if (!pieces.length) throw new Error(other ? 'That zip has no STL or 3MF in it, only kinds this app can\'t open.' : 'That zip has no STL or 3MF in it.');
+  if (!pieces.length) throw new Error(other ? 'That zip has no STL, 3MF or OBJ in it, only kinds this app can\'t open.' : 'That zip has no STL, 3MF or OBJ in it.');
   return { pieces, together: false };
 }
 
