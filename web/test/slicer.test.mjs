@@ -304,3 +304,15 @@ test('a ring has no bar across it, as one real print did', () => {
 test('thin walls come out solid, not as two loose skins', () => {
   for (const t of [1, 1.1, 1.2, 1.3, 1.4, 1.6, 1.8, 2, 2.2, 2.4]) near(plastic(run(ring(20, 20 - t, 4), { infill: 100 })), Math.PI * (400 - (20 - t) ** 2) * 4, 13, `${t} mm wall`);
 });
+
+test('holes in a downloaded model never fill across to the next piece', () => {
+  // Two tubes side by side, one missing a patch on its left and the other on its right.
+  const tube = (cx, drop) => { const t = ring(10, 6, 12, 60); const o = []; for (let i = 0; i < t.length; i += 9) { const k = Math.floor(i / 9 / 8); if (i / 9 % 8 < 2 && drop.includes(k)) continue; for (let j = 0; j < 9; j += 3) o.push(t[i + j] + cx, t[i + j + 1], t[i + j + 2]); } return new Float32Array(o); };
+  const pair = join(tube(0, [28, 29, 30, 31]), tube(30, [58, 59, 0, 1]));
+  let checked = 0;
+  for (const m of moves(run(pair, {}))) if (m[5] > 1 && m[5] < 11) {
+    checked++;
+    assert.ok((m[0] - 50) * (m[2] - 50) > 0, `a line runs between the pieces at ${m[5]}`);
+  }
+  assert.ok(checked > 100);
+});
