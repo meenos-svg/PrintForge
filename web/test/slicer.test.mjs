@@ -316,3 +316,24 @@ test('holes in a downloaded model never fill across to the next piece', () => {
   }
   assert.ok(checked > 100);
 });
+
+// A block with a peg on top, like the neck of a ball joint.
+const post = join(box(20, 20, 14), box(5, 5, 8, [7.5, 7.5, 14]));
+
+test('a thin neck prints solid and is rooted in what it stands on', () => {
+  const r = run(post, { infill: 15 }), kinds = (z) => { const o = {}; for (const m of moves(r)) if (Math.abs(m[5] - z) < 0.11 && Math.abs((m[0] + m[2]) / 2 - 50) < 2.4 && Math.abs((m[1] + m[3]) / 2 - 50) < 2.4) o[m[4]] = (o[m[4]] ?? 0) + Math.hypot(m[2] - m[0], m[3] - m[1]); return o; };
+  assert.ok(!kinds(18)[KIND.SPARSE] && kinds(18)[KIND.SOLID] > 10, 'the neck is solid');
+  assert.ok((kinds(10.6)[KIND.SOLID] ?? 0) > 20 && !kinds(10.6)[KIND.SPARSE], 'and so is the block just under it');
+  assert.ok(kinds(5)[KIND.SPARSE] > 0, 'but not all the way down');
+  assert.ok(Math.abs(r.weak - 5) < 0.6, `it is pointed out, ${r.weak}`);
+  assert.equal(run(box(20, 20, 20)).weak, 0);
+});
+
+test('joint fit makes pegs fatter and holes smaller', () => {
+  const wide = (fit, R, r, inner) => { const d = moves(run(ring(R, r, 3), { fit })).filter((m) => m[4] === KIND.OUTER && m[5] > 1).map((m) => Math.hypot(m[0] - 50, m[1] - 50)); return 2 * (inner ? Math.min(...d) - 0.21 : Math.max(...d) + 0.21); };
+  for (const [fit, by] of [[0.2, 0.2], [-0.2, -0.2]]) {
+    assert.ok(Math.abs(wide(fit, 10, 6, false) - wide(0, 10, 6, false) - by) < 0.05, 'outside');
+    assert.ok(Math.abs(wide(fit, 10, 6, true) - wide(0, 10, 6, true) + by) < 0.05, 'hole');
+  }
+  assert.equal(run(box(10, 10, 10), { fit: 0 }).gcode, run(box(10, 10, 10)).gcode);
+});

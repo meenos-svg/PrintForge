@@ -76,6 +76,7 @@ export const K10 = {
     raft: 0,
     supports: 0,
     thicken: 0,
+    fit: 0,
   },
   // No heated bed. Never add M140 or M190: it would wait forever for heat that never comes.
   startGcode: (temp) => [
@@ -167,6 +168,7 @@ export const TINA2C = {
     raft: 1,
     supports: 0,
     thicken: 0,
+    fit: 0,
   },
   // The printer refuses a file that doesn't name it, so this goes first.
   header: ({ seconds, filament, temp, infill, layerHeight, min, max }) => [
@@ -220,6 +222,7 @@ export const LIMITS = {
   raft: [0, 1],
   supports: [0, 1],
   thicken: [0, 4],
+  fit: [-0.4, 0.4],
 };
 
 /** Fills in defaults and keeps every number inside what the printer can take. */
