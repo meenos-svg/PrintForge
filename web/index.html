@@ -68,6 +68,12 @@
         <button data-thicken="2" aria-pressed="false">Thicker<small>at least 2 mm</small></button>
         <button data-thicken="3" aria-pressed="false">Chunky<small>at least 3 mm</small></button>
       </div>
+      <p class="label" id="fitLabel">Joints and parts that snap together</p>
+      <div class="choices" role="group" aria-labelledby="fitLabel">
+        <button data-fit="-0.2" aria-pressed="false">Looser<small>if it won't go in</small></button>
+        <button data-fit="0" aria-pressed="true">As made<small>no change</small></button>
+        <button data-fit="0.2" aria-pressed="false">Tighter<small>if it falls out</small></button>
+      </div>
       <details>
         <summary>More settings</summary>
         <div class="grid" id="fields"></div>

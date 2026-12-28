@@ -46,6 +46,16 @@ function patches(mask, cols, rows, out) {
 }
 
 /**
+ * Moves every outline out (or in, below zero) by the same small amount. Pegs get fatter and holes get smaller,
+ * so a loose joint grips. The model's overall size barely changes.
+ */
+export function offset(region, by) {
+  const { cols, rows, dist, label } = region, solid = new Uint8Array(cols * rows);
+  for (let i = 0; i < solid.length; i++) { dist[i] += by; solid[i] = dist[i] > 0 ? 1 : 0; }
+  patches(solid, cols, rows, label);
+}
+
+/**
  * Makes every thin part of a loaded layer at least `width` mm wide and leaves the rest alone.
  * Thin means a disc that wide doesn't fit there. Those spots get such a disc laid along their middle line.
  * Ordinary corners also fail that test, but only by a little, so short leftovers are skipped.

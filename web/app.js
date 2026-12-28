@@ -120,7 +120,7 @@ const TINY_TO = 60;
 function load(tris, file, { infill, y, pieces = 1, supports = 0 } = {}) {
   $('pieceRow').hidden = pieces < 2;
   // These depend on the model, so a new one starts without them.
-  settings.supports = supports; settings.thicken = 0; showSettings();
+  settings.supports = supports; settings.thicken = 0; settings.fit = 0; showSettings();
   // Files from AI and game tools have no real size and land about 1 mm tall, so start those at one you can see.
   const long = Math.max(...boundsOf(tris).size), tiny = long > 0 && long < 3;
   base = tiny ? tris.map((v) => v * (TINY_TO / long)) : tris;
@@ -178,12 +178,14 @@ document.querySelectorAll('[data-infill]').forEach((b) => (b.onclick = () => { s
 $('reset').onclick = () => { settings = { ...printer.defaults }; showSettings(); refresh(); };
 $('supports').onchange = () => { settings.supports = $('supports').checked ? 1 : 0; showSettings(); refresh(); };
 document.querySelectorAll('[data-thicken]').forEach((b) => (b.onclick = () => { settings.thicken = +b.dataset.thicken; showSettings(); refresh(); }));
+document.querySelectorAll('[data-fit]').forEach((b) => (b.onclick = () => { settings.fit = +b.dataset.fit; showSettings(); refresh(); }));
 $('raft').onchange = () => { settings.raft = $('raft').checked ? 1 : 0; showSettings(); refresh(); };
 function showSettings() {
   ranges.forEach((f) => f());
   $('raft').checked = !!settings.raft;
   $('supports').checked = !!settings.supports;
   document.querySelectorAll('[data-thicken]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.thicken === settings.thicken));
+  document.querySelectorAll('[data-fit]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.fit === settings.fit));
   for (const [k] of FIELDS) $(`s-${k}`).value = settings[k];
   document.querySelectorAll('[data-infill]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.infill === settings.infill));
   remember();
@@ -220,6 +222,7 @@ function done(r) {
   $('progress').hidden = $('slice').hidden = true; $('slice').disabled = false;
   $('result').hidden = $('viewtabs').hidden = false;
   $('rTime').textContent = timeRange(r.seconds, printer); $('rGrams').textContent = `${r.grams.toFixed(1)} g`; $('rMetres').textContent = `${r.metres.toFixed(1)} m`;
+  notes([...advise(placed, settings), ...(r.weak ? [`This has a thin post about ${r.weak.toFixed(0)} mm wide standing straight up, like the neck of a ball joint. It prints solid, but it can still snap. If you can, tip the part so the post lies flat.`] : [])].map((t) => [t]));
   view.setLayers(r.preview);
   $('layer').max = r.preview.length; $('layer').value = r.preview.length;
   show('layers');

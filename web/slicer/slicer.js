@@ -1,7 +1,7 @@
 import { Region, SkinGrid, cutMesh, scanlines, signedArea } from './region.js';
 import { Writer, audit, num } from './gcode.js';
 import { K10, RAFT, RAFT_REACH, cleanSettings } from './printers.js';
-import { Supports, SUPPORT, asEdges, thicken } from './support.js';
+import { Supports, SUPPORT, asEdges, distanceTo, offset, thicken } from './support.js';
 import { boundsOf } from './stl.js';
 
 /** Something the person can fix, worded for them. */
@@ -17,7 +17,13 @@ export function room(printer, raft, spread = 0) {
 const raftHeight = (printer) => RAFT[RAFT.length - 1].z + printer.raftGap;
 
 /** How far supports and thickening can reach past the model itself. */
-export const spreadOf = (s) => (s.supports ? SUPPORT.spread + SUPPORT.foot : 0) + (s.thicken ? s.thicken / 2 : 0);
+export const spreadOf = (s) => (s.supports ? SUPPORT.spread + SUPPORT.foot : 0) + (s.thicken ? s.thicken / 2 : 0) + Math.max(0, (s.fit ?? 0) / 2);
+
+/**
+ * Necks, pegs and claws are weak where layers meet, and a ball once tore off with the thin skin it stood on.
+ * So anything narrower than `area` prints solid, and stays solid for `root` mm into whatever it's attached to.
+ */
+const NECK = { area: 65, root: 5, around: 0.8, weak: 7, step: 1 };
 
 /** Checks that need no slicing, so the page can show them straight away. */
 export function checkFit(b, printer = K10, raft = printer.defaults.raft, spread = 0) {
@@ -75,11 +81,11 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   const line = (w, lh) => ({ w, lh, step: w - lh * (1 - Math.PI / 4), perMm: ((w - lh) * lh + (Math.PI * lh * lh) / 4) / filamentArea * s.flow });
   const firstLine = line(s.firstLineWidth, h0), midLine = line(s.lineWidth, h);
 
-  const grow = s.thicken / 2;
+  const grow = s.thicken / 2 + Math.max(0, s.fit / 2);
   const box = { minX: b.min[0] - grow, maxX: b.max[0] + grow, minY: b.min[1] - grow, maxY: b.max[1] + grow };
   const deepest = firstLine.w / 2 + s.walls * firstLine.step + firstLine.w / 4;
   const region = new Region(box, Math.max(deepest, grow));
-  const load = (segs) => { if (!region.load(segs)) return false; if (s.thicken) thicken(region, s.thicken); return true; };
+  const load = (segs) => { if (!region.load(segs)) return false; if (s.fit) offset(region, s.fit / 2); if (s.thicken) thicken(region, s.thicken); return true; };
   const skin = new SkinGrid(box);
 
   // Supports are planned from the top down, so every layer gets looked at once before any printing.
@@ -91,18 +97,19 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   }
   let footprint = null;
   if (s.raft) {
-    footprint = s.thicken && load(cuts[0]) ? asEdges(region.loopsAt(0)) : cuts[0].slice();
+    footprint = (s.thicken || s.fit) && load(cuts[0]) ? asEdges(region.loopsAt(0)) : cuts[0].slice();
     const feet = props?.layer(0);
     if (feet) footprint = footprint.concat(asEdges(feet.edge));
   }
 
   // Skins need the layers above and below, so work out outlines a few layers ahead of the printing.
-  const solid = new Array(count), plans = new Array(count);
+  const solid = new Array(count), plans = new Array(count), necks = new Array(count).fill(null), root = Math.round(NECK.root / h);
   const plan = (i) => {
     if (i >= count || plans[i] !== undefined) return;
     const l = i === 0 ? firstLine : midLine;
     if (!load(cuts[i])) { plans[i] = null; solid[i] = new Uint8Array(skin.cols * skin.rows); cuts[i] = null; return; }
     solid[i] = skin.from(region);
+    necks[i] = skin.narrow(region, NECK.area);
     // Inner walls and fill stop where the wall gets too thin for them. The slot that leaves is filled to fit.
     // A 1.2 mm ring printed without this had a gap down the middle and peeled into two.
     const fillFrom = l.w / 2 + (s.walls - 0.5) * l.step + l.w / 4, edge = (k) => l.w / 2 + (k + 0.5) * l.step;
@@ -139,10 +146,10 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     printed++;
   };
   if (s.raft) printRaft(footprint, box, height, s, w, startLayer, preview);
-  let emptyLayers = 0;
+  let emptyLayers = 0, weak = 0;
 
   for (let i = 0; i < count; i++) {
-    for (let k = i; k <= i + s.topLayers; k++) plan(k);
+    for (let k = i; k <= i + Math.max(s.topLayers, root); k++) plan(k);
     if (i % 5 === 0) onProgress(props ? 0.3 + (i / count) * 0.7 : i / count);
     const p = plans[i];
     plans[i] = null;
@@ -151,7 +158,12 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     if (!part && !prop) continue;
     const l = i === 0 ? firstLine : midLine;
     const sparse = sparseMap(solid, i, count, s, skin);
-    if (i - s.bottomLayers - 1 >= 0) solid[i - s.bottomLayers - 1] = null;
+    if (part) rootNecks(sparse, necks, i, root, skin);
+    weak = Math.max(weak, standing(necks, solid, i, h, count, skin));
+    if (i - root - 1 >= 0) necks[i - root - 1] = null;
+    const old = i - Math.max(s.bottomLayers, Math.round(NECK.step / h)) - 1;
+    if (old >= 0) solid[old] = null;
+    
 
     const jobs = prop ? propJobs(prop, i, s) : [];
     if (part) { const last = jobs.length ? jobs[jobs.length - 1].pts.at(-1) : [w.x, w.y]; jobs.push(...layerJobs(p, l, i, s, skin, sparse, last)); }
@@ -180,7 +192,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
     '; made by PrintForge Web',
     `; printer: ${printer.name}`,
     `; model: ${name.replace(/[^\x20-\x7e]/g, '')}`,
-    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s${s.raft ? ', raft' : ''}${s.supports ? ', supports' : ''}${s.thicken ? `, thin parts at least ${s.thicken} mm` : ''}`,
+    `; ${h} mm layers, ${s.walls} walls, ${s.infill}% infill, ${s.temp} C, flow ${s.flow}, ${s.speed} mm/s${s.raft ? ', raft' : ''}${s.supports ? ', supports' : ''}${s.thicken ? `, thin parts at least ${s.thicken} mm` : ''}${s.fit ? `, fit ${s.fit > 0 ? '+' : ''}${s.fit} mm` : ''}`,
     `; filament: ${(w.filament / 1000).toFixed(2)} m, ${grams.toFixed(2)} g`,
     `; estimated time: ${formatTime(w.seconds)}`,
   ];
@@ -188,7 +200,7 @@ export function slice(tris, input = {}, { name = 'model', printer = K10, onProgr
   const check = audit(gcode, printer);
   if (check.problems.length) throw new Error(`Safety check stopped this file: ${check.problems.join('; ')}.`);
   onProgress(1);
-  return { gcode, preview, seconds: w.seconds, grams, metres: w.filament / 1000, layers: count, emptyLayers, settings: s, box: check.box };
+  return { gcode, preview, seconds: w.seconds, grams, metres: w.filament / 1000, layers: count, emptyLayers, weak, settings: s, box: check.box };
 }
 
 /**
@@ -261,6 +273,39 @@ function sparseMap(solid, i, count, s, skin) {
     for (let c = 0; c < out.length; c++) out[c] &= m[c];
   }
   return out;
+}
+
+/** Turns the fill solid in and around every neck near this layer. */
+function rootNecks(sparse, necks, i, root, skin) {
+  let marks = null;
+  for (let k = Math.max(0, i - root); k <= i + root && k < necks.length; k++) {
+    if (!necks[k]) continue;
+    marks ??= new Uint8Array(sparse.length);
+    const m = necks[k].mask;
+    for (let c = 0; c < m.length; c++) marks[c] |= m[c];
+  }
+  if (!marks) return;
+  const near = distanceTo(marks, skin.cols, skin.rows);
+  for (let c = 0; c < sparse.length; c++) if (near[c] * skin.cell <= NECK.around) sparse[c] = 0;
+}
+
+/** The width of a thin post standing on something wider that goes up at least 3 mm more. 0 if none starts here. */
+function standing(necks, solid, i, h, count, skin) {
+  const up = Math.round(3 / h), here = necks[i], below = solid[i - Math.round(NECK.step / h)];
+  if (!here || !below || i + up >= count || !necks[i + up]) return 0;
+  let widest = 0;
+  for (const p of here.list) {
+    const c = skin.at(p.x, p.y);
+    if (p.wide >= NECK.weak || p.wide < 2 || c < 0 || !necks[i + up].mask[c]) continue;
+    // A shoulder: just outside the post there's nothing here, but there was a moment ago.
+    let ledge = 0;
+    for (let k = 0; k < 8; k++) {
+      const r = p.wide / 2 + 1, q = skin.at(p.x + r * Math.cos((k * Math.PI) / 4), p.y + r * Math.sin((k * Math.PI) / 4));
+      if (q >= 0 && below[q] && !solid[i][q]) ledge++;
+    }
+    if (ledge >= 6) widest = Math.max(widest, p.wide);
+  }
+  return widest;
 }
 
 /** Everything one layer prints, in order: each island's inner walls, outer wall, then fill. */

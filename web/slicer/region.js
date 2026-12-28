@@ -406,6 +406,27 @@ export class SkinGrid {
     }
     return out;
   }
+  /**
+   * Marks the narrow islands: ball necks, pegs, claws and ears. Returns the marks and one point and width for each,
+   * or null when there are none.
+   */
+  narrow(region, area) {
+    const { cols, rows, label, cell, x0, y0 } = region, seen = new Map();
+    for (let i = 0; i < label.length; i++) if (label[i]) {
+      const e = seen.get(label[i]) ?? { n: 0, c: 0, r: 0 };
+      e.n++; e.c += i % cols; e.r += Math.floor(i / cols);
+      seen.set(label[i], e);
+    }
+    const list = [];
+    for (const [id, e] of seen) if (e.n * cell * cell > area) seen.delete(id); else list.push({ x: x0 + (e.c / e.n) * cell, y: y0 + (e.r / e.n) * cell, wide: 2 * Math.sqrt((e.n * cell * cell) / Math.PI) });
+    if (!list.length) return null;
+    const mask = new Uint8Array(this.cols * this.rows);
+    for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) {
+      const u = Math.round((this.x0 + (c + 0.5) * this.cell - x0) / cell), v = Math.round((this.y0 + (r + 0.5) * this.cell - y0) / cell);
+      if (u >= 0 && v >= 0 && u < cols && v < rows && seen.has(label[v * cols + u])) mask[r * this.cols + c] = 1;
+    }
+    return { mask, list };
+  }
   at(x, y) {
     const c = Math.floor((x - this.x0) / this.cell), r = Math.floor((y - this.y0) / this.cell);
     return c < 0 || r < 0 || c >= this.cols || r >= this.rows ? -1 : r * this.cols + c;
